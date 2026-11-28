@@ -53,16 +53,6 @@ Because `AgyPet.app` is ad-hoc signed rather than notarized with an Apple Develo
 3. Open **System Settings → Privacy & Security**, scroll down to the **Security** section, locate *"AgyPet was blocked to protect your Mac"*, and click **Open Anyway**.
 4. Click **Open Anyway** again in the confirmation dialog and authenticate with Touch ID or your password (this is only required once).
 
-Alternatively, you can clear the quarantine attribute from Terminal:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/AgyPet.app
-```
-
-> **Force-Quitting on macOS**: Because `AgyPet` runs as a menu-bar accessory without a Dock icon (`LSUIElement`), macOS intentionally omits it from the `⌥⌘Esc` Force Quit Applications menu. If it ever becomes unresponsive, open **Activity Monitor**, search for **`AgyPet`**, and click **`⊗` → Force Quit** (or run `killall AgyPet` in Terminal).
-
-> AgyPet checks GitHub Releases right from its tray / menu bar (**Check for Updates**) and automatically updates your login startup entry if you move or replace the binary.
-
 ---
 
 ## Three Official Pixel Skins
