@@ -36,13 +36,30 @@ Grab the single executable for your OS from [`yvs1n/agypet` Latest Release](http
 | Platform | Download | Notes |
 | :--- | :--- | :--- |
 | **Windows 10 / 11** | **[`AgyPet.exe`](https://github.com/yvs1n/agypet/releases/latest/download/AgyPet.exe)** | ~160 KB portable WPF binary (built-in `.NET 4.x`; click *More info → Run anyway* if SmartScreen prompts) |
-| **macOS (Apple Silicon & Intel)** | **[`AgyPet-macOS.dmg`](https://github.com/yvs1n/agypet/releases/latest/download/AgyPet-macOS.dmg)** | True `lipo` Universal `.app` with monochrome Menu Bar template icon & right-click support |
+| **macOS (Apple Silicon & Intel)** | **[`AgyPet-macOS.dmg`](https://github.com/yvs1n/agypet/releases/latest/download/AgyPet-macOS.dmg)** | True `lipo` Universal `.app` with monochrome Menu Bar template icon (runs without a Dock icon) |
 | **Linux (`x64` / `arm64`)** | **[`AgyPet-linux-x64`](https://github.com/yvs1n/agypet/releases/latest/download/AgyPet-linux-x64)** · **[`AgyPet-linux-arm64`](https://github.com/yvs1n/agypet/releases/latest/download/AgyPet-linux-arm64)** | Self-contained trimmed binary (~20 MB), zero FUSE or extra libraries required |
 
 ```bash
 # Linux quick run
 chmod +x AgyPet-linux-x64 && ./AgyPet-linux-x64
 ```
+
+### macOS First-Launch Setup
+
+Because `AgyPet.app` is ad-hoc signed rather than notarized with an Apple Developer ID, macOS Gatekeeper may block it the first time you open it:
+
+1. Open **`AgyPet-macOS.dmg`** and drag **`AgyPet.app`** into **`Applications`**.
+2. Open **`AgyPet.app`**. If macOS blocks it (*"AgyPet" Not Opened* / *"Apple could not verify 'AgyPet' is free of malware"*), click **Done**.
+3. Open **System Settings → Privacy & Security**, scroll down to the **Security** section, locate *"AgyPet was blocked to protect your Mac"*, and click **Open Anyway**.
+4. Click **Open Anyway** again in the confirmation dialog and authenticate with Touch ID or your password (this is only required once).
+
+Alternatively, you can clear the quarantine attribute from Terminal:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/AgyPet.app
+```
+
+> **Force-Quitting on macOS**: Because `AgyPet` runs as a menu-bar accessory without a Dock icon (`LSUIElement`), macOS intentionally omits it from the `⌥⌘Esc` Force Quit Applications menu. If it ever becomes unresponsive, open **Activity Monitor**, search for **`AgyPet`**, and click **`⊗` → Force Quit** (or run `killall AgyPet` in Terminal).
 
 > AgyPet checks GitHub Releases right from its tray / menu bar (**Check for Updates**) and automatically updates your login startup entry if you move or replace the binary.
 
@@ -109,7 +126,7 @@ Switch live at any time from the right-click menu, Menu Bar, or System Tray — 
 - **Left-click mascot**: Gentle bottom-anchored petting squish with floating heart & sparkle (wakes up if `Sleeping`). Click **3× rapidly** to make Agy dance (`Idle`) or wince (`> <` when busy).
 - **Left-drag**: Freely reposition anywhere on screen (snaps back above the chatbox next time you focus Antigravity).
 - **Hover (when outside Antigravity)**: Opens the scrollable multi-session progress card.
-- **Right-click / Menu Bar / System Tray**:
+- **Menu Bar (macOS) / Right-click & System Tray (Windows & Linux)**:
   - Switch **Skin** (`Classic` / `Dark Remake` / `Light Frost`), toggle **Headphones (Music Notes)**, or **Preview Mood** (`20` states).
   - Configure **Location When Away / Minimized** (`Corners` or `Taskbar / Dock · Left · Middle · Right`), **Pin Above Taskbar / Dock**, **Lock Position**, and **CLI Terminal Placement**.
   - Set **Auto-Hide** (`Hide When Inactive`, `Hide When Minimized`, `Hide When Other App Is Fullscreen`), adjust **Size** (`2.4–7.2 px`), toggle **Launch on Login**, **Check for Updates**, or **Send Feedback**.
