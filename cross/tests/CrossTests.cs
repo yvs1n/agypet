@@ -113,8 +113,9 @@ namespace AgyPet.CrossTests
                 AssertTrue(PlatformWindowTracker.IsCliProcessName("antigravity-cli"), "antigravity-cli process");
                 AssertTrue(!PlatformWindowTracker.IsCliProcessName("Antigravity"), "Antigravity GUI is not CLI process");
 
-                AssertTrue(PetWindow.ShouldAllowRightClickContextMenu(true), "macOS keeps right-click context menu alongside menu bar icon");
+                AssertTrue(!PetWindow.ShouldAllowRightClickContextMenu(true), "macOS disables right-click context menu while keeping menu bar menu intact");
                 AssertTrue(PetWindow.ShouldAllowRightClickContextMenu(false), "Non-macOS keeps right-click context menu");
+                AssertEq("AgyPet", new CrossApp().Name);
 
                 AssertEq("bottom-center", PetSettings.DefaultMinimizedCornerFor(true));
                 AssertEq("top-right", PetSettings.DefaultMinimizedCornerFor(false));

@@ -82,7 +82,7 @@ namespace AgyPet
 
         public static bool ShouldAllowRightClickContextMenu(bool isMacOs)
         {
-            return true;
+            return !isMacOs;
         }
 
         public static string ResolveAwayCornerForPlatform(bool isMacOs, bool isAnyAntigravityOpen, string effectiveCorner)
@@ -748,7 +748,7 @@ namespace AgyPet
                         : (previewMood == MascotMood.QuotaExhausted
                             ? "Resets in 2h 15m · Live Mode to resume"
                             : (OperatingSystem.IsMacOS()
-                                ? "Right-click or Menu bar → Preview Mood → Live Mode to resume tracking"
+                                ? "Menu bar → Preview Mood → Live Mode to resume tracking"
                                 : "Right-click → Live Mode to resume tracking")),
                     LastModelName = (previewMood == MascotMood.LowUsage || previewMood == MascotMood.QuotaExhausted) ? "Gemini (High)" : "",
                     LimitScope = (previewMood == MascotMood.LowUsage || previewMood == MascotMood.QuotaExhausted) ? QuotaLimitScope.Both : QuotaLimitScope.None,

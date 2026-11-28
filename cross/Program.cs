@@ -16,8 +16,14 @@ namespace AgyPet
         PetWindow mainWin;
         TrayMenu trayMenu;
 
+        public CrossApp()
+        {
+            Name = "AgyPet";
+        }
+
         public override void Initialize()
         {
+            Name = "AgyPet";
             Styles.Add(new FluentTheme());
             RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark;
         }
