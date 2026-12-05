@@ -69,6 +69,11 @@ namespace AgyPet.CrossTests
                 AssertEq("lina1", Updater.ParseRelease(json, "AgyPet-linux-arm64").Sha256);
                 AssertEq("win1", Updater.ParseRelease(json, "AgyPet.exe").Sha256);
                 AssertTrue(Updater.IsNewer("v0.4.0", new Version(0, 3, 8, 0)), "0.4.0 > 0.3.8");
+                AssertEq(TimeSpan.FromHours(1), Updater.CheckInterval);
+                AssertTrue(Updater.ShouldAutoInstall(false, true, false), "Windows/Linux auto-install when AutoUpdate enabled");
+                AssertTrue(!Updater.ShouldAutoInstall(false, true, true), "macOS stages DMG on background checks");
+                AssertEq("https://github.com/yvs1n/agypet/releases/download/v1.0.5/AgyPet-linux-x64",
+                    Updater.ParseReleaseFromRedirectUrl("/yvs1n/agypet/releases/tag/v1.0.5", "AgyPet-linux-x64").Url);
             });
 
             Run("PlatformWindowTracker parses Antigravity titles, process names, and terminal hosts", () =>

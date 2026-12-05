@@ -19,14 +19,17 @@ namespace AgyPet
 {
     // Keeps AgyPet up to date from GitHub Releases (https://github.com/yvs1n/agypet/releases).
     // Downloads and verifies the latest OS release binary in the background.
-    public class Updater
+    public class Updater : IDisposable
     {
         public const string Repo = "yvs1n/agypet";
         const string LatestUrl = "https://api.github.com/repos/" + Repo + "/releases/latest";
+        const string LatestRedirectUrl = "https://github.com/" + Repo + "/releases/latest";
         const string DownloadPrefix = "https://github.com/" + Repo + "/releases/download/";
         const long MaxDownloadBytes = 140 * 1024 * 1024;
+        const int MaxBootRetries = 3;
         static readonly TimeSpan FirstCheckAfter = TimeSpan.FromSeconds(15);
-        static readonly TimeSpan CheckEvery = TimeSpan.FromHours(6);
+        static readonly TimeSpan BootRetryAfter = TimeSpan.FromSeconds(45);
+        public static readonly TimeSpan CheckInterval = TimeSpan.FromHours(1);
 
         public static readonly string AssetName = ResolveAssetName();
 
@@ -58,9 +61,11 @@ namespace AgyPet
         readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
 #endif
 
-        DateTime nextCheck = DateTime.Now + FirstCheckAfter;
+        DateTime nextCheck = DateTime.UtcNow + FirstCheckAfter;
         string readyExe, readyTag;
-        bool checking, manualRequested;
+        string lastETag, lastJson;
+        int bootRetriesLeft = MaxBootRetries;
+        bool checking, manualRequested, hasCheckedThisSession, disposed;
 
         public string Status { get; private set; }
         public bool UpdateReady { get { return !string.IsNullOrEmpty(readyExe); } }
@@ -90,6 +95,22 @@ namespace AgyPet
             return v.Major + "." + v.Minor + "." + Math.Max(0, v.Build);
         }
 
+        public static bool IsMacOSPlatform()
+        {
+#if NET8_0_OR_GREATER
+            return OperatingSystem.IsMacOS();
+#else
+            return false;
+#endif
+        }
+
+        public static bool ShouldAutoInstall(bool manualRequested, bool autoUpdateEnabled, bool isMacOS)
+        {
+            if (manualRequested) return true;
+            if (!autoUpdateEnabled) return false;
+            return !isMacOS;
+        }
+
         public void Start()
         {
             CleanUpOldUpdateFiles();
@@ -99,19 +120,50 @@ namespace AgyPet
             boot.Elapsed += (s, e) =>
             {
                 boot.Dispose();
-                uiInvoke(() => { if (settings.AutoUpdate) Check(manual: false); });
+                uiInvoke(() => { if (!disposed && settings.AutoUpdate) Check(manual: false); });
             };
             boot.Start();
 #else
+            Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
             var boot = new DispatcherTimer { Interval = FirstCheckAfter };
             boot.Tick += (s, e) =>
             {
                 boot.Stop();
-                if (settings.AutoUpdate) Check(manual: false);
+                if (!disposed && settings.AutoUpdate) Check(manual: false);
             };
             boot.Start();
 #endif
         }
+
+        public void Dispose()
+        {
+            if (disposed) return;
+            disposed = true;
+            try { timer.Stop(); } catch { }
+#if NET8_0_OR_GREATER
+            try { timer.Dispose(); } catch { }
+#else
+            try { Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged; } catch { }
+#endif
+        }
+
+#if !NET8_0_OR_GREATER
+        void OnPowerModeChanged(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+        {
+            if (disposed || e.Mode != Microsoft.Win32.PowerModes.Resume) return;
+            try
+            {
+                ui.BeginInvoke(new Action(() =>
+                {
+                    if (disposed || !settings.AutoUpdate || checking || UpdateReady) return;
+                    DateTime now = DateTime.UtcNow;
+                    if (now >= nextCheck)
+                        nextCheck = now + FirstCheckAfter;
+                }));
+            }
+            catch { }
+        }
+#endif
 
         public void CheckNow()
         {
@@ -123,26 +175,46 @@ namespace AgyPet
             Check(manual: true);
         }
 
+        public void NotifyAutoUpdateEnabled()
+        {
+            if (disposed || !settings.AutoUpdate || checking) return;
+            if (UpdateReady)
+            {
+                if (ShouldAutoInstall(false, settings.AutoUpdate, IsMacOSPlatform()))
+                    ApplyReadyUpdate();
+                return;
+            }
+            if (!hasCheckedThisSession || DateTime.UtcNow >= nextCheck)
+                Check(manual: false);
+        }
+
         void Tick()
         {
-            if (!checking && settings.AutoUpdate && DateTime.Now >= nextCheck && !UpdateReady)
+            if (disposed) return;
+            if (!string.IsNullOrEmpty(readyExe) && !File.Exists(readyExe))
+            {
+                readyExe = null;
+                readyTag = null;
+            }
+            if (!checking && settings.AutoUpdate && DateTime.UtcNow >= nextCheck && !UpdateReady)
                 Check(manual: false);
         }
 
         void Check(bool manual)
         {
-            if (checking) return;
+            if (disposed || checking) return;
             checking = true;
             manualRequested = manual;
-            nextCheck = DateTime.Now + CheckEvery;
+            nextCheck = DateTime.UtcNow + CheckInterval;
             SetStatus("Checking for updates...");
 
             ThreadPool.QueueUserWorkItem(_ =>
             {
                 string msg = null, exe = null, tag = null;
+                bool failed = false;
                 try
                 {
-                    var rel = ParseRelease(Fetch(LatestUrl));
+                    var rel = FetchLatestRelease();
                     if (rel == null || !IsNewer(rel.Tag, Current))
                     {
                         msg = "Up to date (v" + Short(Current) + ")";
@@ -155,18 +227,32 @@ namespace AgyPet
                 }
                 catch
                 {
+                    failed = true;
                     msg = manual ? "Update check failed (v" + Short(Current) + ")" : "v" + Short(Current);
                 }
 
                 Action finish = () =>
                 {
                     checking = false;
+                    if (disposed) return;
+                    if (!failed)
+                    {
+                        bootRetriesLeft = 0;
+                        hasCheckedThisSession = true;
+                    }
+                    else if (!manualRequested && bootRetriesLeft > 0)
+                    {
+                        bootRetriesLeft--;
+                        nextCheck = DateTime.UtcNow + BootRetryAfter;
+                    }
+
                     if (exe != null)
                     {
                         readyExe = exe;
                         readyTag = tag;
                         SetStatus("Update " + tag + " ready");
-                        if (manualRequested) ApplyReadyUpdate();
+                        if (ShouldAutoInstall(manualRequested, settings.AutoUpdate, IsMacOSPlatform()))
+                            ApplyReadyUpdate();
                     }
                     else
                     {
@@ -336,6 +422,52 @@ namespace AgyPet
             return null;
         }
 
+        public static Release ParseReleaseFromRedirectUrl(string locationUrl, string assetOverride = null)
+        {
+            if (string.IsNullOrWhiteSpace(locationUrl)) return null;
+            string wantedAsset = string.IsNullOrEmpty(assetOverride) ? AssetName : assetOverride;
+            string expectedFullPrefix = "https://github.com/" + Repo + "/releases/tag/";
+            string expectedRelPrefix = "/" + Repo + "/releases/tag/";
+
+            string rawTag = null;
+            if (locationUrl.StartsWith(expectedFullPrefix, StringComparison.OrdinalIgnoreCase))
+                rawTag = locationUrl.Substring(expectedFullPrefix.Length);
+            else if (locationUrl.StartsWith(expectedRelPrefix, StringComparison.OrdinalIgnoreCase))
+                rawTag = locationUrl.Substring(expectedRelPrefix.Length);
+            else
+                return null;
+
+            int cut = rawTag.IndexOfAny(new[] { '/', '?', '#' });
+            string tag = (cut >= 0 ? rawTag.Substring(0, cut) : rawTag).Trim();
+            if (string.IsNullOrEmpty(tag) || VersionOf(tag) == null) return null;
+
+            return new Release
+            {
+                Tag = tag,
+                Url = DownloadPrefix + Uri.EscapeDataString(tag) + "/" + wantedAsset,
+                HtmlUrl = expectedFullPrefix + Uri.EscapeDataString(tag),
+                Sha256 = ""
+            };
+        }
+
+        Release FetchLatestRelease()
+        {
+            Exception apiErr = null;
+            try
+            {
+                var rel = ParseRelease(FetchLatestJson());
+                if (rel != null) return rel;
+            }
+            catch (Exception ex)
+            {
+                apiErr = ex;
+            }
+            var fallback = FetchLatestFromRedirect();
+            if (fallback != null) return fallback;
+            if (apiErr != null) throw apiErr;
+            return null;
+        }
+
         public static bool IsNewer(string tag, Version current)
         {
             Version v = VersionOf(tag);
@@ -351,6 +483,7 @@ namespace AgyPet
 
 #if NET8_0_OR_GREATER
         static readonly HttpClient SharedHttp = CreateHttpClient();
+        static readonly HttpClient NoRedirectHttp = CreateNoRedirectHttpClient();
 
         static HttpClient CreateHttpClient()
         {
@@ -360,9 +493,46 @@ namespace AgyPet
             return c;
         }
 
-        static string Fetch(string url)
+        static HttpClient CreateNoRedirectHttpClient()
         {
-            return SharedHttp.GetStringAsync(url).GetAwaiter().GetResult();
+            var handler = new HttpClientHandler { AllowAutoRedirect = false };
+            var c = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(25) };
+            c.DefaultRequestHeaders.UserAgent.ParseAdd("AgyPet/" + Short(Current));
+            return c;
+        }
+
+        string FetchLatestJson()
+        {
+            using (var req = new HttpRequestMessage(HttpMethod.Get, LatestUrl))
+            {
+                if (!string.IsNullOrEmpty(lastETag) && !string.IsNullOrEmpty(lastJson))
+                    req.Headers.TryAddWithoutValidation("If-None-Match", lastETag);
+                using (var resp = SharedHttp.SendAsync(req).GetAwaiter().GetResult())
+                {
+                    if (resp.StatusCode == HttpStatusCode.NotModified && !string.IsNullOrEmpty(lastJson))
+                        return lastJson;
+                    resp.EnsureSuccessStatusCode();
+                    string body = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                    if (resp.Headers.ETag != null)
+                    {
+                        lastETag = resp.Headers.ETag.ToString();
+                        lastJson = body;
+                    }
+                    return body;
+                }
+            }
+        }
+
+        static Release FetchLatestFromRedirect(string assetOverride = null)
+        {
+            using (var req = new HttpRequestMessage(HttpMethod.Get, LatestRedirectUrl))
+            using (var resp = NoRedirectHttp.SendAsync(req, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
+            {
+                int code = (int)resp.StatusCode;
+                if (code >= 300 && code < 400 && resp.Headers.Location != null)
+                    return ParseReleaseFromRedirectUrl(resp.Headers.Location.ToString(), assetOverride);
+            }
+            return null;
         }
 
         static string Download(Release release)
@@ -412,11 +582,50 @@ namespace AgyPet
             return r;
         }
 
-        static string Fetch(string url)
+        string FetchLatestJson()
         {
-            using (var resp = Request(url).GetResponse())
-            using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                return sr.ReadToEnd();
+            var r = Request(LatestUrl);
+            if (!string.IsNullOrEmpty(lastETag) && !string.IsNullOrEmpty(lastJson))
+                r.Headers[HttpRequestHeader.IfNoneMatch] = lastETag;
+            try
+            {
+                using (var resp = (HttpWebResponse)r.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    string body = sr.ReadToEnd();
+                    string etag = resp.Headers[HttpResponseHeader.ETag];
+                    if (!string.IsNullOrEmpty(etag))
+                    {
+                        lastETag = etag;
+                        lastJson = body;
+                    }
+                    return body;
+                }
+            }
+            catch (WebException ex)
+            {
+                var http = ex.Response as HttpWebResponse;
+                if (http != null && http.StatusCode == HttpStatusCode.NotModified && !string.IsNullOrEmpty(lastJson))
+                    return lastJson;
+                throw;
+            }
+        }
+
+        static Release FetchLatestFromRedirect(string assetOverride = null)
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            var r = (HttpWebRequest)WebRequest.Create(LatestRedirectUrl);
+            r.UserAgent = "AgyPet/" + Short(Current);
+            r.AllowAutoRedirect = false;
+            r.Timeout = 25000;
+            r.ReadWriteTimeout = 25000;
+            using (var resp = (HttpWebResponse)r.GetResponse())
+            {
+                int code = (int)resp.StatusCode;
+                if (code >= 300 && code < 400)
+                    return ParseReleaseFromRedirectUrl(resp.Headers["Location"], assetOverride);
+            }
+            return null;
         }
 
         static string Download(Release release)

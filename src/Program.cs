@@ -36,6 +36,7 @@ namespace AgyPet
 
             app.Exit += (s, e) =>
             {
+                updater.Dispose();
                 tray.Dispose();
                 ReleaseSingleInstance();
             };

@@ -802,6 +802,7 @@ namespace AgyPet
         {
             settings.AutoUpdate = enabled;
             settings.Save();
+            if (enabled && updater != null) updater.NotifyAutoUpdateEnabled();
         }
 
         static void RebuildPixelTail(StackPanel tail, Brush fill)
@@ -2825,8 +2826,7 @@ namespace AgyPet
             }));
             systemMenu.Items.Add(CheckItem(L.T("menu.autoupdate"), settings.AutoUpdate, () =>
             {
-                settings.AutoUpdate = !settings.AutoUpdate;
-                settings.Save();
+                SetAutoUpdate(!settings.AutoUpdate);
             }));
             if (updater != null)
             {

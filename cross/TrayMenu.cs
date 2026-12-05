@@ -249,7 +249,7 @@ namespace AgyPet
                 PetSettings.ApplyStartup(settings.StartWithWindows, Updater.ResolveExecutablePath());
                 SyncChecks();
             });
-            autoUpdateItem = Check(L.T("menu.autoupdate"), () => { settings.AutoUpdate = !settings.AutoUpdate; settings.Save(); SyncChecks(); });
+            autoUpdateItem = Check(L.T("menu.autoupdate"), () => window.SetAutoUpdate(!settings.AutoUpdate));
             updateItem = new NativeMenuItem(L.T("menu.check_updates"));
             updateItem.Click += (s, e) => updater.CheckNow();
             systemMenu.Add(startupItem);

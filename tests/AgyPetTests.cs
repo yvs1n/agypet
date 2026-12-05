@@ -376,7 +376,7 @@ namespace AgyPet.Tests
                 AssertTrue(m.IsHurt, "Waking nudge should give brief tactile feedback while staying awake");
             });
 
-            Run("Updater parses GitHub latest release and compares semantic versions", () =>
+            Run("Updater parses GitHub latest release, redirect fallback, hourly schedule, and auto-install rules", () =>
             {
                 string json = "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":false,\"assets\":[{\"name\":\"AgyPet.exe\",\"browser_download_url\":\"https://github.com/yvs1n/agypet/releases/download/v0.2.0/AgyPet.exe\",\"digest\":\"sha256:abc123\"}]}";
                 var rel = Updater.ParseRelease(json);
@@ -385,6 +385,18 @@ namespace AgyPet.Tests
                 AssertEq("abc123", rel.Sha256);
                 AssertTrue(Updater.IsNewer("v0.2.0", new Version(0, 1, 0, 0)), "0.2.0 should be newer than 0.1.0");
                 AssertTrue(!Updater.IsNewer("v0.1.0", new Version(0, 1, 0, 0)), "0.1.0 should not be newer than 0.1.0");
+
+                AssertEq(TimeSpan.FromHours(1), Updater.CheckInterval);
+                AssertTrue(Updater.ShouldAutoInstall(false, true, false), "Windows/Linux background checks auto-install when AutoUpdate is on");
+                AssertTrue(!Updater.ShouldAutoInstall(false, false, false), "Background checks do not auto-install when AutoUpdate is off");
+                AssertTrue(!Updater.ShouldAutoInstall(false, true, true), "macOS background checks stage DMG without popping Finder");
+                AssertTrue(Updater.ShouldAutoInstall(true, false, true), "Manual checks always apply update");
+
+                var fallback = Updater.ParseReleaseFromRedirectUrl("https://github.com/yvs1n/agypet/releases/tag/v1.0.5");
+                AssertTrue(fallback != null, "Redirect URL should resolve release");
+                AssertEq("v1.0.5", fallback.Tag);
+                AssertEq("https://github.com/yvs1n/agypet/releases/download/v1.0.5/AgyPet.exe", fallback.Url);
+                AssertTrue(Updater.ParseReleaseFromRedirectUrl("https://evil.example.com/yvs1n/agypet/releases/tag/v1.0.5") == null, "Reject non-GitHub redirect URLs");
             });
 
             Run("Auto-hide visibility handles inactive, minimized, CLI fallback, preview, and active menus", () =>

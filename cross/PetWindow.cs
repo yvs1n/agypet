@@ -688,6 +688,7 @@ namespace AgyPet
         {
             settings.AutoUpdate = enabled;
             settings.Save();
+            if (enabled && updater != null) updater.NotifyAutoUpdateEnabled();
             NotifyStateChanged();
         }
 
@@ -2250,7 +2251,7 @@ namespace AgyPet
                         PetSettings.ApplyStartup(settings.StartWithWindows, Updater.ResolveExecutablePath());
                         NotifyStateChanged();
                     }),
-                    CheckRow(L.T("menu.autoupdate"), settings.AutoUpdate, () => { settings.AutoUpdate = !settings.AutoUpdate; settings.Save(); NotifyStateChanged(); }),
+                    CheckRow(L.T("menu.autoupdate"), settings.AutoUpdate, () => SetAutoUpdate(!settings.AutoUpdate)),
                 };
                 if (updater != null)
                 {

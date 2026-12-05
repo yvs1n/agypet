@@ -50,6 +50,7 @@ namespace AgyPet
 
                 desktop.Exit += (s, e) =>
                 {
+                    try { updater.Dispose(); } catch { }
                     try { trayMenu.Dispose(); } catch { }
                     Program.ReleaseSingleInstance();
                 };
