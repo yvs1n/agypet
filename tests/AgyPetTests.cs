@@ -1104,6 +1104,31 @@ namespace AgyPet.Tests
                 var eyeGlint = ((System.Windows.Shapes.Rectangle)darkEyeM.GearLayer.Children[2]).Fill as System.Windows.Media.SolidColorBrush;
                 AssertTrue(eyeBg != null && eyeBg.Color.R == 0x0B && eyeBg.Color.G == 0x12 && eyeBg.Color.B == 0x20, "DarkEyes renders dark eye background");
                 AssertTrue(eyeGlint != null && eyeGlint.Color.R == 0xF8 && eyeGlint.Color.G == 0xFA && eyeGlint.Color.B == 0xFC, "DarkEyes renders white center glint");
+
+                // LowUsage vs QuotaExhausted isolation: Done/Error/Sleeping must never be overwritten by tired sweat/face,
+                // and LowUsage/QuotaExhausted props stay cleanly outside body bounds without collision
+                var doneLow = new Mascot(4.2, Mascot.ClassicSkin) { Mood = MascotMood.Done, IsLowUsage = true };
+                doneLow.Snap(2);
+                AssertEq(14, doneLow.AirLayer.Children.Count); // zero temple sweat added on Done celebration
+
+                var lowBat = new Mascot(10.0, Mascot.ClassicSkin) { Mood = MascotMood.LowUsage };
+                lowBat.Snap(2);
+                // Children[0..1] in AirLayer are sweat drop (~74.5); Children[2] is battery shell (>= 97.5 clear of body & headphones)
+                double sweatX = System.Windows.Controls.Canvas.GetLeft(lowBat.AirLayer.Children[0]);
+                double batLeft = System.Windows.Controls.Canvas.GetLeft(lowBat.AirLayer.Children[2]);
+                AssertTrue(sweatX >= 72.0 && sweatX <= 76.0, "LowUsage temple sweat sits cleanly beside right eye");
+                AssertTrue(batLeft >= 97.5, "LowUsage battery floats clear to the right of Agy body & headphones");
+
+                var exHour = new Mascot(10.0, Mascot.ClassicSkin) { Mood = MascotMood.QuotaExhausted };
+                exHour.Snap(2);
+                double shadowOrBat = System.Windows.Controls.Canvas.GetLeft(exHour.AirLayer.Children[1]);
+                AssertTrue(shadowOrBat >= 97.5, "QuotaExhausted battery floats clear of slumped body & headphones");
+
+                var mixedErr = ActivityMonitor.ParseTranscriptLines(new[]
+                {
+                    "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"ERROR\",\"error\":\"Low usage warning; RESOURCE_EXHAUSTED 429 rate limit exceeded\"}"
+                });
+                AssertTrue(mixedErr.IsQuotaExhausted && !mixedErr.IsLowQuota, "QuotaExhausted supersedes IsLowQuota so tired & limit-reached never overlap");
             });
 
             Console.WriteLine("Tests complete: " + passed + " passed, " + failed + " failed.");

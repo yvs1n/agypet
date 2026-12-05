@@ -345,6 +345,10 @@ namespace AgyPet.CrossTests
                 var errV = new MascotView(4.2, MascotView.ClassicSkin) { Mood = MascotMood.Error };
                 errV.Snap(0);
                 AssertEq(2, errV.AirLayer.Children.Count);
+
+                var doneLowV = new MascotView(4.2, MascotView.ClassicSkin) { Mood = MascotMood.Done, IsLowUsage = true };
+                doneLowV.Snap(2);
+                AssertEq(14, doneLowV.AirLayer.Children.Count);
             });
 
             Console.WriteLine("Cross tests complete: " + passed + " passed, " + failed + " failed.");

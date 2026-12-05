@@ -1153,11 +1153,11 @@ namespace AgyPet
                     return actives[0].Mood;
                 if (isInFront && isUserTyping)
                     return MascotMood.Typing;
-                if (focused != null && focused.IsQuotaExhausted)
+                if ((focused != null && focused.IsQuotaExhausted) || (latest != null && latest.IsQuotaExhausted))
                     return MascotMood.QuotaExhausted;
                 if (latest != null && latest.Mood != MascotMood.Idle && latest.Mood != MascotMood.Sleeping)
                     return latest.Mood;
-                if (focused != null && focused.IsLowQuota)
+                if ((focused != null && focused.IsLowQuota) || (latest != null && latest.IsLowQuota))
                     return MascotMood.LowUsage;
                 return latest != null ? latest.Mood : MascotMood.Idle;
             }
@@ -1303,18 +1303,30 @@ namespace AgyPet
             {
                 foreach (var a in actives)
                 {
-                    if (a != null && (a.IsLowQuota || a.IsQuotaExhausted)) { activeSnap = a; break; }
+                    if (a != null && a.IsQuotaExhausted) { activeSnap = a; break; }
+                }
+                if (activeSnap == null)
+                {
+                    foreach (var a in actives)
+                    {
+                        if (a != null && a.IsLowQuota) { activeSnap = a; break; }
+                    }
                 }
                 if (activeSnap == null) activeSnap = actives[0];
             }
             else
             {
-                activeSnap = (focused != null && (focused.IsLowQuota || focused.IsQuotaExhausted))
+                activeSnap = (focused != null && (focused.IsQuotaExhausted || focused.IsLowQuota))
                     ? focused
                     : (monitor.Latest ?? focused);
             }
-            if (!previewMode && nextMood == MascotMood.Idle && activeSnap != null && activeSnap.IsLowQuota && !activeSnap.IsQuotaExhausted)
-                nextMood = MascotMood.LowUsage;
+            if (!previewMode && nextMood == MascotMood.Idle && activeSnap != null)
+            {
+                if (activeSnap.IsQuotaExhausted)
+                    nextMood = MascotMood.QuotaExhausted;
+                else if (activeSnap.IsLowQuota)
+                    nextMood = MascotMood.LowUsage;
+            }
 
             mascot.ActiveSessionCount = previewMode ? 3 : (actives != null && actives.Count > 0 ? actives.Count : 3);
             mascot.LimitScope = previewMode
@@ -1322,7 +1334,8 @@ namespace AgyPet
                 : ((tracker.IsGeminiInFront || activeSnap == null) ? QuotaLimitScope.None : activeSnap.LimitScope);
             mascot.IsLowUsage = previewMode
                 ? (nextMood == MascotMood.LowUsage)
-                : (!tracker.IsGeminiInFront && activeSnap != null && activeSnap.IsLowQuota && !activeSnap.IsQuotaExhausted);
+                : (!tracker.IsGeminiInFront && activeSnap != null && activeSnap.IsLowQuota && !activeSnap.IsQuotaExhausted &&
+                   nextMood != MascotMood.QuotaExhausted && nextMood != MascotMood.LowUsage);
             string desiredSkin = ResolveEffectiveSkin();
             if (mascot.SkinName != desiredSkin)
             {

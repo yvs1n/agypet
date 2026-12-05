@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.5 (2026-12-05)
+- **Hourly & Startup Auto-Install Updates (`PR #14` by `@Dunya2200`)**: Added hourly and wake-from-sleep background GitHub update checks with `ETag` (`304 Not Modified`) caching, up to 3 boot retries when offline, `/releases/latest` redirect fallback if the API is rate-limited, automatic `--update` installation on Windows & Linux when **Auto-Check Updates** is enabled (silent `.dmg` staging on macOS), and clean timer disposal on exit.
+- **Resolved `LowUsage` vs. `QuotaExhausted` Overlaps**: Enforced mutual exclusion so `QuotaExhausted` supersedes `IsLowQuota` across UIA banners, transcripts, and multi-session lists; prevented tired face/sweat overlays from overwriting `Done`, `Error`, `Alert`, `Question`, `Background`, or `Sleeping` expressions; separated floating battery, scope badge, and hourglass props cleanly outside the mascot body and headphones; and added `GeminiEyeShiftY` alignment across all skins.
+
 ## 1.0.4 (2026-12-04)
 - **Classic Dark Eyes (White Glint) Toggle (`#13`)**: Added an **Appearance → Classic Dark Eyes (White Glint)** toggle across Windows, macOS, and Linux so you can switch Classic, Dark Remake, and Gemini live between dark-background eyes with a white center glint and white eyeballs with a dark pupil.
 

@@ -1035,13 +1035,21 @@ namespace AgyPet
                             if (visitedVisible++ > 220) break;
                             Rect r = cur.BoundingRectangle;
                             if (r.IsEmpty) continue;
-                            if (string.IsNullOrEmpty(quotaBannerText) &&
-                                r.Height <= 85.0 &&
+                            if (r.Height <= 85.0 &&
                                 r.Top >= chatBox.Top - 95.0 && r.Bottom <= chatBox.Bottom + 16.0 &&
                                 r.Left >= chatBox.Left - 16.0 && r.Right <= chatBox.Right + 16.0)
                             {
                                 string candidate = TryMatchQuotaText(text);
-                                if (!string.IsNullOrEmpty(candidate)) quotaBannerText = candidate;
+                                if (!string.IsNullOrEmpty(candidate))
+                                {
+                                    bool cEx, cLow, prevEx, prevLow;
+                                    QuotaLimitScope cs, ps;
+                                    string cr, pr;
+                                    MascotCore.ParseQuotaSignal(candidate, out cEx, out cLow, out cs, out cr);
+                                    MascotCore.ParseQuotaSignal(quotaBannerText, out prevEx, out prevLow, out ps, out pr);
+                                    if (string.IsNullOrEmpty(quotaBannerText) || (cEx && !prevEx))
+                                        quotaBannerText = candidate;
+                                }
                             }
                             if (r.Height > 44 || r.Width < 24) continue;
                             if (r.Top < paneTop || r.Bottom > maxBottom) continue;

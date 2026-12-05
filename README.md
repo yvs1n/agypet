@@ -44,7 +44,7 @@ Grab the single executable for your OS from [`yvs1n/agypet` Latest Release](http
 chmod +x AgyPet-linux-x64 && ./AgyPet-linux-x64
 ```
 
-> AgyPet checks GitHub Releases right from its tray / menu bar (**Check for Updates**) and automatically updates your login startup entry if you move or replace the binary.
+> AgyPet checks GitHub Releases automatically every hour (plus startup & resume) when **Auto-Check Updates** is enabled — auto-installing updates on Windows/Linux and staging `.dmg` updates silently on macOS — and updates your login startup entry if you move or replace the binary.
 
 ### macOS First-Launch Setup
 
@@ -155,7 +155,7 @@ dotnet build cross/AgyPet.Cross.csproj -c Release                       # Releas
 
 ### Contributors
 
-- **[@Dunya2200](https://github.com/Dunya2200)** — Inner prompt box bounds, Pin Above Taskbar & Lock Position (`PR #8`), plus headphones music foundation, Z-order perch persistence, and startup path sync (`PR #10`)
+- **[@Dunya2200](https://github.com/Dunya2200)** — Inner prompt box bounds, Pin Above Taskbar & Lock Position (`PR #8`), headphones music foundation, Z-order perch persistence, and startup path sync (`PR #10`), **Classic Dark Eyes** suggestion (`#13`), and hourly & startup auto-install updater (`PR #14`)
 - **[@s6-r1](https://github.com/s6-r1)** — macOS Menu Bar status item, Universal `lipo` packaging & above-Dock default (`PR #9`, `PR #12`)
 - **[@Bobdo-b](https://github.com/Bobdo-b)** — Taskbar left/middle/right & bottom-middle docking (`#1`) and Auto-Hide when inactive or minimized (`PR #7`)
 - **[@Manufacturing-Downtime](https://github.com/Manufacturing-Downtime)** — Requested Auto-Hide when inactive or minimized (`#3`)

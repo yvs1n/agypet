@@ -587,7 +587,12 @@ namespace AgyPet
 
             double gx = Math.Max(-1.0, Math.Min(1.0, lookX + glance * 0.22));
             double gy = Math.Max(-1.0, Math.Min(1.0, lookY));
-            bool lowUsageFace = !hurt && IsLowUsage && mood != MascotMood.QuotaExhausted && mood != MascotMood.LowUsage;
+            bool allowLowUsageOverlay =
+                mood == MascotMood.Idle || mood == MascotMood.Listening || mood == MascotMood.Thinking ||
+                mood == MascotMood.Speaking || mood == MascotMood.Typing || mood == MascotMood.Searching ||
+                mood == MascotMood.Reading || mood == MascotMood.Working || mood == MascotMood.Terminal ||
+                mood == MascotMood.Browsing || mood == MascotMood.Delegating || mood == MascotMood.Multitasking;
+            bool lowUsageFace = !hurt && IsLowUsage && allowLowUsageOverlay;
             bool face = !hurt && !lowUsageFace;
 
             // Autonomous creative Idle micro-shows after initial warmup (keeps tick < 35 unit tests 100% untouched)
@@ -1490,11 +1495,12 @@ namespace AgyPet
         void DrawLowUsageFaceAndSweat(bool compact, bool shiftedLeft, bool drawMouth, double gx, double gy, bool closed)
         {
             double eyeShiftX = shiftedLeft ? -0.25 : 0.0;
-            double eyeY = compact ? 4.15 : 3.45;
-            double mouthY = compact ? 5.05 : 4.45;
+            double dyGem = GeminiEyeShiftY;
+            double eyeY = (compact ? 4.15 : 3.45) + dyGem;
+            double mouthY = (compact ? 5.05 : 4.45) + dyGem;
             if (closed)
             {
-                DrawShutEyes(3.90 + eyeShiftX, eyeY + 0.22, 6.22 + eyeShiftX, eyeY + 0.22);
+                DrawShutEyes(3.90 + eyeShiftX, (compact ? 4.15 : 3.45) + 0.22, 6.22 + eyeShiftX, (compact ? 4.15 : 3.45) + 0.22);
             }
             else
             {
@@ -1506,14 +1512,14 @@ namespace AgyPet
             if (drawMouth && !compact)
                 Dot(gear, EyePrimary, 5.15 + eyeShiftX, mouthY, 0.72, 0.25);
 
-            // Falling pixel sweat drop on right temple (clear of headphones ear cups & headband)
+            // Falling pixel sweat drop on right temple (clear of body, headphones ear cups, and battery)
             int drop = tick % 12;
             if (drop < 9)
             {
                 double dy = drop * 0.14;
-                double sy = (compact ? 3.25 : 2.15) + dy;
-                Dot(air, IsMono ? InkBright : GlassLit, 7.45, sy, 0.36, 0.52);
-                Dot(air, IsMono ? InkMid : LightPaper, 7.45, sy - 0.16, 0.36, 0.22);
+                double sy = (compact ? 3.25 : 2.15 + dyGem) + dy;
+                Dot(air, IsMono ? InkBright : GlassLit, 7.45 + eyeShiftX, sy, 0.36, 0.52);
+                Dot(air, IsMono ? InkMid : LightPaper, 7.45 + eyeShiftX, sy - 0.16, 0.36, 0.22);
             }
         }
 
@@ -1527,8 +1533,8 @@ namespace AgyPet
             if (drawFace)
                 DrawLowUsageFaceAndSweat(false, false, true, gx, gy, closed);
 
-            // Floating 1-bar blinking battery [■□□] + 5H / WK / 5+W indicator
-            double bx = 8.4, by = 0.0;
+            // Floating 1-bar blinking battery [■□□] + 5H / WK / 5+W indicator clearly outside body & headphones
+            double bx = 9.8, by = -0.1;
             Brush shellCol = IsMono ? InkMid : Steel;
             Brush bgCol = IsMono ? MonoScreenBrush : Paper;
             Brush warnCol = IsMono ? InkBright : Amber;
@@ -1540,7 +1546,7 @@ namespace AgyPet
             Dot(air, IsMono ? InkDim : SteelDark, bx + 1.62, by + 0.56, 0.76, 0.98);
             Dot(air, IsMono ? InkDim : SteelDark, bx + 2.58, by + 0.56, 0.76, 0.98);
 
-            DrawQuotaScopeBadge(bx + 0.25, by - 2.05, LimitScope);
+            DrawQuotaScopeBadge(bx + 0.15, by - 2.05, LimitScope);
         }
 
         void DrawQuotaExhaustedScene(bool drawFace)
@@ -1552,18 +1558,19 @@ namespace AgyPet
 
             if (drawFace)
             {
+                double dyGem = GeminiEyeShiftY;
                 if (tick % 14 < 12)
                 {
-                    Dot(gear, EyePrimary, 3.90, 3.72, 0.82, 0.28);
-                    Dot(gear, EyePrimary, 6.22, 3.72, 0.82, 0.28);
+                    Dot(gear, EyePrimary, 3.90, 3.72 + dyGem, 0.82, 0.28);
+                    Dot(gear, EyePrimary, 6.22, 3.72 + dyGem, 0.82, 0.28);
                 }
-                Dot(gear, EyePrimary, 5.2, 4.55, 0.62, 0.24);
+                Dot(gear, EyePrimary, 5.2, 4.55 + dyGem, 0.62, 0.24);
             }
 
             Dot(air, IsLight ? LightShadowBrush : AgyShadowBrush, 2.4, 8.75, 6.2, 0.4);
 
-            // Empty blinking battery [□□□] with inner 'X'
-            double bx = 8.2, by = 0.0;
+            // Empty blinking battery [□□□] with inner 'X' clearly outside slumped body & headphones
+            double bx = 9.8, by = 0.2;
             bool pulseOn = tick % 8 < 5;
             Brush rimCol = pulseOn ? (IsMono ? InkBright : ErrorRedBrush) : (IsMono ? InkDim : SteelDark);
             Brush bgCol = IsMono ? MonoScreenBrush : Paper;
@@ -1578,10 +1585,10 @@ namespace AgyPet
                 Dot(air, rimCol, bx + 1.50, by + 1.16, 0.36, 0.36);
                 Dot(air, rimCol, bx + 2.10, by + 1.16, 0.36, 0.36);
             }
-            DrawQuotaScopeBadge(bx + 0.2, by - 2.05, LimitScope);
+            DrawQuotaScopeBadge(bx + 0.15, by - 2.05, LimitScope);
 
-            // Flipping pixel hourglass (waiting for quota reset) on top-left
-            double hx = -1.5, hy = 0.4;
+            // Flipping pixel hourglass (waiting for quota reset) clearly left of body & headphones
+            double hx = -2.5, hy = 0.8;
             Brush hCol = IsMono ? InkMid : Steel;
             Brush sandCol = IsMono ? InkBright : AgyGoldBrush;
             Dot(air, hCol, hx, hy, 2.0, 0.34);

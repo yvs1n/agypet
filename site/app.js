@@ -460,7 +460,11 @@
     }
 
     const closed = !hurt && (tick % 58 >= 56);
-    const lowUsageFace = !hurt && !!(state && state.lowUsage) && mood !== 'QuotaExhausted' && mood !== 'LowUsage';
+    const allowLowOverlay =
+      mood === 'Idle' || mood === 'Listening' || mood === 'Thinking' || mood === 'Speaking' ||
+      mood === 'Typing' || mood === 'Searching' || mood === 'Reading' || mood === 'Working' ||
+      mood === 'Terminal' || mood === 'Browsing' || mood === 'Delegating' || mood === 'Multitasking';
+    const lowUsageFace = !hurt && !!(state && state.lowUsage) && allowLowOverlay;
     const faceBlocked = hurt || lowUsageFace;
     if (mood === 'Idle') {
       if (dancing) {
@@ -879,14 +883,14 @@
           dot(armLU, 1.5, 5.0, 0.5, 1.0); dot(armLL, 1.1, 5.6, 0.5, 0.5);
           dot(armRU, 9.0, 5.0, 0.5, 1.0); dot(armRL, 9.4, 5.6, 0.5, 0.5);
           if (!faceBlocked) drawLowUsageFaceAndSweat(false, true, lookX, lookY, closed);
-          const bx = 8.4, by = 0.0;
+          const bx = 9.8, by = -0.1;
           dot(isMono ? mSilver : '#94A3B8', bx, by, 4.0, 2.1, false);
           dot(isMono ? mSilver : '#94A3B8', bx + 4.0, by + 0.5, 0.42, 1.1, false);
           dot(isMono ? mScreen : '#0F172A', bx + 0.36, by + 0.36, 3.28, 1.38, false);
           if (tick % 8 < 5) dot(isMono ? mWhite : '#F59E0B', bx + 0.58, by + 0.56, 0.84, 0.98, false);
           dot(isMono ? mDim : '#3F4A5C', bx + 1.62, by + 0.56, 0.76, 0.98, false);
           dot(isMono ? mDim : '#3F4A5C', bx + 2.58, by + 0.56, 0.76, 0.98, false);
-          drawScope(bx + 0.25, by - 2.05);
+          drawScope(bx + 0.15, by - 2.05);
         } else {
           dot(armLU, 1.6, 5.4, 0.5, 0.9); dot(armLL, 1.2, 6.0, 0.5, 0.45);
           dot(armRU, 8.9, 5.4, 0.5, 0.9); dot(armRL, 9.3, 6.0, 0.5, 0.45);
@@ -895,7 +899,7 @@
             dot(eyeMain, 5.2, 4.55 + gemShiftY, 0.62, 0.24);
           }
           dot(isLight ? 'rgba(244, 244, 245, 0.4)' : 'rgba(7, 7, 9, 0.53)', 2.4, 8.75, 6.2, 0.4, false);
-          const bx = 8.2, by = 0.0;
+          const bx = 9.8, by = 0.2;
           const pulseOn = tick % 8 < 5;
           const rimCol = pulseOn ? (isMono ? mWhite : '#EF4444') : (isMono ? mDim : '#3F4A5C');
           dot(rimCol, bx, by, 4.0, 2.1, false);
@@ -906,8 +910,8 @@
             dot(rimCol, bx + 1.80, by + 0.92, 0.36, 0.36, false);
             dot(rimCol, bx + 1.50, by + 1.16, 0.36, 0.36, false); dot(rimCol, bx + 2.10, by + 1.16, 0.36, 0.36, false);
           }
-          drawScope(bx + 0.2, by - 2.05);
-          const hx = -1.5, hy = 0.4;
+          drawScope(bx + 0.15, by - 2.05);
+          const hx = -2.5, hy = 0.8;
           const hCol = isMono ? mSilver : '#94A3B8';
           const sandCol = isMono ? mWhite : '#F8C618';
           dot(hCol, hx, hy, 2.0, 0.34, false); dot(hCol, hx + 0.32, hy + 0.34, 1.36, 0.55, false);

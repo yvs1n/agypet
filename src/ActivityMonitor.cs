@@ -376,7 +376,7 @@ namespace AgyPet
                 if (!string.IsNullOrEmpty(extQ) && MascotCore.ParseQuotaSignal(extQ, out qEx, out qLow, out qScope, out qReset))
                 {
                     idle.IsQuotaExhausted = qEx;
-                    idle.IsLowQuota = qLow;
+                    idle.IsLowQuota = !qEx && qLow;
                     idle.LimitScope = qScope;
                     idle.QuotaResetText = qReset;
                     if (qEx)
@@ -428,7 +428,7 @@ namespace AgyPet
                 if (!string.IsNullOrEmpty(extQ) && MascotCore.ParseQuotaSignal(extQ, out qEx, out qLow, out qScope, out qReset))
                 {
                     fresh.IsQuotaExhausted = qEx;
-                    fresh.IsLowQuota = qLow;
+                    fresh.IsLowQuota = !qEx && qLow;
                     fresh.LimitScope = qScope;
                     fresh.QuotaResetText = qReset;
                     if (qEx)
@@ -625,8 +625,8 @@ namespace AgyPet
                 IsBusy = r.IsBusy,
                 HasBackgroundTask = r.HasBackgroundTask,
                 HasError = stalePreSwitch ? false : info.HasError,
-                IsLowQuota = info.IsLowQuota,
                 IsQuotaExhausted = info.IsQuotaExhausted,
+                IsLowQuota = info.IsQuotaExhausted ? false : info.IsLowQuota,
                 LimitScope = info.LimitScope,
                 LastModelName = MascotCore.FormatModelDisplayName(info.LastModelId),
                 QuotaResetText = info.QuotaResetText,
@@ -653,8 +653,15 @@ namespace AgyPet
                 string qReset;
                 if (MascotCore.ParseQuotaSignal(extQ, out qEx, out qLow, out qScope, out qReset))
                 {
-                    if (qEx) snap.IsQuotaExhausted = true;
-                    if (qLow) snap.IsLowQuota = true;
+                    if (qEx)
+                    {
+                        snap.IsQuotaExhausted = true;
+                        snap.IsLowQuota = false;
+                    }
+                    else if (qLow && !snap.IsQuotaExhausted)
+                    {
+                        snap.IsLowQuota = true;
+                    }
                     if (qScope != QuotaLimitScope.None) snap.LimitScope = qScope;
                     if (!string.IsNullOrEmpty(qReset) && string.IsNullOrEmpty(snap.QuotaResetText))
                         snap.QuotaResetText = qReset;
@@ -901,8 +908,8 @@ namespace AgyPet
                             string qReset;
                             if (MascotCore.ParseQuotaSignal(errText, out qEx, out qLow, out qScope, out qReset))
                             {
-                                if (qEx) info.IsQuotaExhausted = true;
-                                if (qLow) info.IsLowQuota = true;
+                                if (qEx) { info.IsQuotaExhausted = true; info.IsLowQuota = false; }
+                                else if (qLow && !info.IsQuotaExhausted) info.IsLowQuota = true;
                                 if (qScope != QuotaLimitScope.None) info.LimitScope = qScope;
                                 if (!string.IsNullOrEmpty(qReset)) info.QuotaResetText = qReset;
                             }
@@ -1013,8 +1020,8 @@ namespace AgyPet
                         string qReset;
                         if (MascotCore.ParseQuotaSignal(genErr, out qEx, out qLow, out qScope, out qReset))
                         {
-                            if (qEx) info.IsQuotaExhausted = true;
-                            if (qLow) info.IsLowQuota = true;
+                            if (qEx) { info.IsQuotaExhausted = true; info.IsLowQuota = false; }
+                            else if (qLow && !info.IsQuotaExhausted) info.IsLowQuota = true;
                             if (qScope != QuotaLimitScope.None) info.LimitScope = qScope;
                             if (!string.IsNullOrEmpty(qReset)) info.QuotaResetText = qReset;
                         }

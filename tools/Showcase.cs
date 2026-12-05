@@ -423,7 +423,7 @@ namespace AgyPet.Tools
                 Margin = new Thickness(0, 0, 0, 14),
                 Child = new TextBlock
                 {
-                    Text = "AgyPet v1.0.3 · Windows, macOS & Linux Companion",
+                    Text = "AgyPet v1.0.5 · Windows, macOS & Linux Companion",
                     Foreground = BrushHex(0x60, 0xA5, 0xFA),
                     FontSize = 12.5,
                     FontWeight = FontWeights.SemiBold,
