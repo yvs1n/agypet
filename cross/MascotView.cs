@@ -44,6 +44,11 @@ namespace AgyPet
         static readonly IBrush AgyShadowBrush = PetTheme.FrozenArgb(0x88, 0x07, 0x07, 0x09);
         static readonly IBrush LightShadowBrush = PetTheme.FrozenArgb(0x66, 0xF4, 0xF4, 0xF5);
         static readonly IBrush ErrorRedBrush = PetTheme.FrozenRgb(0xEF, 0x44, 0x44);
+        static readonly IBrush NewYearRedBrush = PetTheme.FrozenRgb(0xDC, 0x26, 0x26);
+        static readonly IBrush NewYearShadeBrush = PetTheme.FrozenRgb(0x99, 0x1B, 0x1B);
+        static readonly IBrush SnowBrightBrush = PetTheme.FrozenRgb(0xF8, 0xFA, 0xFC);
+        static readonly IBrush SnowIceBrush = PetTheme.FrozenRgb(0xBA, 0xE6, 0xFD);
+        static readonly IBrush SnowSlateBrush = PetTheme.FrozenRgb(0x94, 0xA3, 0xB8);
         static readonly IBrush MonoBright = PetTheme.FrozenRgb(0xF4, 0xF4, 0xF5);
         static readonly IBrush MonoMid = PetTheme.FrozenRgb(0xA1, 0xA1, 0xAA);
         static readonly IBrush MonoDim = PetTheme.FrozenRgb(0x52, 0x52, 0x5B);
@@ -90,6 +95,8 @@ namespace AgyPet
         public QuotaLimitScope LimitScope { get; set; }
         public bool IsLowUsage { get; set; }
         public bool DarkEyes { get; set; }
+        public bool ShowNewYearsCap { get; set; }
+        public bool ShowIdleSnow { get; set; }
         public int ActiveSessionCount
         {
             get { return activeSessionCount; }
@@ -385,9 +392,10 @@ namespace AgyPet
             }
         }
 
-        void Dot(Canvas layer, IBrush fill, double x, double y, double w = 1, double h = 1)
+        void Dot(Canvas layer, IBrush fill, double x, double y, double w = 1, double h = 1, double opacity = 1.0)
         {
             var r = new Rectangle { Fill = fill, Width = w * px, Height = h * px };
+            if (opacity < 0.999) r.Opacity = opacity;
             SetLeft(r, x * px);
             SetTop(r, y * px);
             layer.Children.Add(r);
@@ -667,6 +675,12 @@ namespace AgyPet
                 if (MascotCore.ShouldShowMusicNotes(mood, dancing))
                     DrawMusicNotes(compact, tSec);
             }
+
+            if (ShowNewYearsCap)
+                DrawNewYearsCap(compact, leftHop, rightHop, dancing || mood == MascotMood.Done, tSec);
+
+            if (ShowIdleSnow)
+                DrawIdleSnow(tSec, mood != MascotMood.Idle && mood != MascotMood.Sleeping && mood != MascotMood.Done);
 
             if (hurt)
                 DrawHurtOverlay(compact);
@@ -1258,16 +1272,20 @@ namespace AgyPet
         {
             if (Math.Sin(tSec * 7.8) < -0.45) return;
             double pop = Math.Sin(tSec * 12.0) * 0.14;
-            Dot(air, IsMono ? InkBright : Amber, 5.0, -2.3 + pop, 1, 2.2);
-            Dot(air, IsMono ? InkBright : Amber, 5.0, 0.3 + pop, 1, 0.8);
+            double bx = ShowNewYearsCap ? 8.6 : 5.0;
+            double by = ShowNewYearsCap ? -2.0 : -2.3;
+            Dot(air, IsMono ? InkBright : Amber, bx, by + pop, 1, 2.2);
+            Dot(air, IsMono ? InkBright : Amber, bx, by + 2.6 + pop, 1, 0.8);
         }
 
         void DrawQuestion(double tSec)
         {
             if (Math.Sin(tSec * 5.0) < -0.55) return;
             double bob = Math.Sin(tSec * 3.8) * 0.18;
-            Shape(air, IsMono ? InkBright : Blue, 4.0, -2.3 + bob, ".##.", "...#", "..#.");
-            Dot(air, IsMono ? InkBright : Blue, 6.0, 0.5 + bob, 0.9, 0.9);
+            double qx = ShowNewYearsCap ? 7.8 : 4.0;
+            double qy = ShowNewYearsCap ? -2.2 : -2.3;
+            Shape(air, IsMono ? InkBright : Blue, qx, qy + bob, ".##.", "...#", "..#.");
+            Dot(air, IsMono ? InkBright : Blue, qx + 2.0, qy + 2.8 + bob, 0.9, 0.9);
         }
 
         void DrawLowUsageFaceAndSweat(bool compact, bool shiftedLeft, bool drawMouth, double gx, double gy, bool closed)
@@ -1425,8 +1443,10 @@ namespace AgyPet
         {
             if (Math.Sin(tSec * 9.0) < -0.35) return;
             IBrush mark = IsMono ? InkBright : ErrorRedBrush;
-            Dot(air, mark, 5.0, -3.4, 1.0, 2.2);
-            Dot(air, mark, 5.0, -0.8, 1.0, 0.85);
+            double mx = ShowNewYearsCap ? 8.8 : 5.0;
+            double my = ShowNewYearsCap ? -2.2 : -3.4;
+            Dot(air, mark, mx, my, 1.0, 2.2);
+            Dot(air, mark, mx, my + 2.6, 1.0, 0.85);
         }
 
         void DrawPressSparkle()
@@ -1434,13 +1454,14 @@ namespace AgyPet
             double dy = (6 - Math.Min(6, pressTicks)) * 0.14;
             IBrush leftStar = IsMono ? InkBright : Spark;
             IBrush rightStar = IsMono ? InkMid : GlassLit;
-            Dot(air, leftStar, 1.55, -0.75 - dy, 0.38, 1.08);
-            Dot(air, leftStar, 1.20, -0.40 - dy, 1.08, 0.38);
+            double lx = ShowNewYearsCap ? 0.55 : 1.55;
+            Dot(air, leftStar, lx, -0.75 - dy, 0.38, 1.08);
+            Dot(air, leftStar, lx - 0.35, -0.40 - dy, 1.08, 0.38);
             Dot(air, rightStar, 9.05, -0.85 - dy, 0.38, 1.08);
             Dot(air, rightStar, 8.70, -0.50 - dy, 1.08, 0.38);
             if (pressTicks >= 4)
             {
-                Dot(air, IsMono ? InkMid : AgyGoldBrush, 2.35, 0.15 - dy * 0.5, 0.35, 0.35);
+                Dot(air, IsMono ? InkMid : AgyGoldBrush, lx + 0.80, 0.15 - dy * 0.5, 0.35, 0.35);
                 Dot(air, IsMono ? InkBright : SparkHot, 8.15, 0.05 - dy * 0.5, 0.35, 0.35);
             }
         }
@@ -1493,7 +1514,7 @@ namespace AgyPet
             IBrush c1 = IsMono ? InkBright : GlassLit;
             IBrush c2 = IsMono ? InkMid : AgyGoldBrush;
 
-            double lx = compact ? -0.25 : 0.25;
+            double lx = (compact ? -0.25 : 0.25) - (ShowNewYearsCap && !compact ? 0.55 : 0.0);
             double ly = (compact ? 0.95 : -0.05) - lift1;
             Dot(air, c1, lx, ly, 1.75, 0.38);
             Dot(air, c1, lx, ly + 0.38, 0.38, 0.95);
@@ -1503,6 +1524,70 @@ namespace AgyPet
 
             if (!compact)
                 DrawEighthNote(air, c2, 9.15, -0.25 - lift2);
+        }
+
+        void DrawNewYearsCap(bool compact, bool leftHop, bool rightHop, bool lively, double tSec)
+        {
+            double xBase = leftHop ? -0.18 : (rightHop ? 0.18 : 0.0);
+            double yBase = MascotCore.GetNewYearsCapY(SkinName, compact);
+            double swayAmp = lively ? 0.16 : 0.06;
+            double tipDx = Math.Sin(tSec * (lively ? 6.0 : 2.1)) * swayAmp;
+            double pomDy = lively ? -Math.Abs(Math.Sin(tSec * 5.5)) * 0.20 : Math.Cos(tSec * 2.1) * 0.05;
+
+            IBrush redCol = IsMono ? InkMid : NewYearRedBrush;
+            IBrush shadeCol = IsMono ? InkDim : NewYearShadeBrush;
+            IBrush brimTopCol = IsMono ? InkBright : EyeWhite;
+            IBrush brimBotCol = IsMono ? InkMid : EyeSoftSilver;
+            IBrush pomCol = IsMono ? InkBright : EyeWhite;
+            IBrush goldCol = IsMono ? InkBright : AgyGoldBrush;
+
+            var mask = IsGemini ? MascotCore.GeminiNewYearsCapMask : MascotCore.NewYearsCapMask;
+            for (int r = 0; r < mask.Length; r++)
+            {
+                string row = mask[r];
+                for (int c = 0; c < row.Length; c++)
+                {
+                    char ch = row[c];
+                    if (ch == '.') continue;
+                    IBrush fill = ch == 'R' ? redCol
+                        : ch == 'S' ? shadeCol
+                        : ch == 'W' ? brimTopCol
+                        : ch == 'F' ? brimBotCol
+                        : ch == 'G' ? goldCol
+                        : pomCol;
+
+                    double ox = ch == 'P' ? tipDx * 1.35 : (r <= 1 ? tipDx * (1.0 - r * 0.4) : 0.0);
+                    double oy = ch == 'P' ? pomDy : (r == 0 ? pomDy * 0.35 : 0.0);
+                    bool hasRight = c + 1 < row.Length && row[c + 1] == ch;
+                    bool hasBottom = r + 1 < mask.Length && mask[r + 1][c] == ch;
+                    Dot(gear, fill, xBase + c * 0.5 + ox, yBase + r * 0.5 + oy, 0.5 + (hasRight ? 0.03 : 0.0), 0.5 + (hasBottom ? 0.03 : 0.0));
+                }
+            }
+        }
+
+        void DrawIdleSnow(double tSec, bool softenForeground)
+        {
+            for (int i = 0; i < MascotCore.IdleSnowFlakeCount; i++)
+            {
+                var f = MascotCore.SampleIdleSnowFlake(i, tSec);
+                if (f.Alpha <= 0.02) continue;
+                Canvas layer = f.Background ? behind : air;
+                double alpha = (!f.Background && softenForeground) ? f.Alpha * 0.72 : f.Alpha;
+                IBrush col = IsLight
+                    ? (f.Background ? SnowSlateBrush : EyeSoftSilver)
+                    : (IsDark
+                        ? (f.Background ? InkDim : (f.Star ? InkBright : InkMid))
+                        : (f.Background ? SnowSlateBrush : (f.Star ? SnowBrightBrush : SnowIceBrush)));
+                if (f.Star)
+                {
+                    Dot(layer, col, f.X - f.Size * 0.55, f.Y, f.Size * 1.75, f.Size * 0.55, alpha);
+                    Dot(layer, col, f.X + f.Size * 0.05, f.Y - f.Size * 0.55, f.Size * 0.55, f.Size * 1.75, alpha);
+                }
+                else
+                {
+                    Dot(layer, col, f.X, f.Y, f.Size, f.Size, alpha);
+                }
+            }
         }
     }
 }

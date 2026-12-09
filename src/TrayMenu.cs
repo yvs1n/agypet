@@ -18,6 +18,8 @@ namespace AgyPet
         ToolStripMenuItem autoGeminiSkinItem;
         ToolStripMenuItem updateItem;
         ToolStripMenuItem headphonesItem;
+        ToolStripMenuItem newYearsCapItem;
+        ToolStripMenuItem idleSnowItem;
         ToolStripMenuItem darkEyesItem;
         ToolStripMenuItem locationMenu;
         ToolStripMenuItem transitionMenu;
@@ -135,6 +137,10 @@ namespace AgyPet
                 progressBubbleItem.Checked = settings.ShowProgressBubble;
             if (headphonesItem != null)
                 headphonesItem.Checked = settings.Headphones;
+            if (newYearsCapItem != null)
+                newYearsCapItem.Checked = settings.NewYearsCap;
+            if (idleSnowItem != null)
+                idleSnowItem.Checked = settings.IdleSnow;
             if (darkEyesItem != null)
                 darkEyesItem.Checked = settings.DarkEyes;
             string activeSkin = Mascot.NormalizeSkin(window.EffectiveSkin);
@@ -317,6 +323,10 @@ namespace AgyPet
             appearanceMenu.DropDownItems.Add(new ToolStripSeparator());
             headphonesItem = new ToolStripMenuItem(L.T("menu.headphones"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(() => window.SetHeadphones(!settings.Headphones))));
             appearanceMenu.DropDownItems.Add(headphonesItem);
+            newYearsCapItem = new ToolStripMenuItem(L.T("menu.new_years_cap"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(() => window.SetNewYearsCap(!settings.NewYearsCap))));
+            appearanceMenu.DropDownItems.Add(newYearsCapItem);
+            idleSnowItem = new ToolStripMenuItem(L.T("menu.idle_snow"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(() => window.SetIdleSnow(!settings.IdleSnow))));
+            appearanceMenu.DropDownItems.Add(idleSnowItem);
             darkEyesItem = new ToolStripMenuItem(L.T("menu.dark_eyes"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(() => window.SetDarkEyes(!settings.DarkEyes))));
             appearanceMenu.DropDownItems.Add(darkEyesItem);
             menu.Items.Add(appearanceMenu);

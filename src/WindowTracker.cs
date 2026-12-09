@@ -63,7 +63,7 @@ namespace AgyPet
         public string VisibleQuotaText { get; private set; }
 
         string lastObservedQuotaText = "";
-        HashSet<uint> targetPids = new HashSet<uint>();
+        volatile HashSet<uint> targetPids = new HashSet<uint>();
         HashSet<uint> geminiPids = new HashSet<uint>();
         HashSet<uint> cliHostPids = new HashSet<uint>();
         HashSet<uint> terminalPids = new HashSet<uint>();
@@ -126,6 +126,12 @@ namespace AgyPet
             {
                 IsBackground = true,
                 Name = "AgyPet UIA Probe",
+                Priority = ThreadPriority.BelowNormal
+            }.Start();
+            new Thread(AudioProbeLoop)
+            {
+                IsBackground = true,
+                Name = "AgyPet Audio Probe",
                 Priority = ThreadPriority.BelowNormal
             }.Start();
         }
@@ -745,6 +751,22 @@ namespace AgyPet
                         ApplyProbedTaskbarSpans(spans);
                     }
 
+                }
+                catch
+                {
+                    cachedInputEl = null;
+                }
+                Thread.Sleep(probeActive ? 140 : (TrackTaskbarItems ? 240 : 600));
+            }
+        }
+
+        // Dedicated WASAPI polling loop isolated from UIA stalls/exceptions so continuous playback never drops headphones
+        void AudioProbeLoop()
+        {
+            while (true)
+            {
+                try
+                {
                     if (TrackMusicAudio)
                     {
                         DateTime nowAudio = DateTime.UtcNow;
@@ -777,9 +799,9 @@ namespace AgyPet
                 }
                 catch
                 {
-                    cachedInputEl = null;
+                    // Transient COM/device glitches wait out the hold window instead of terminating the loop
                 }
-                Thread.Sleep(probeActive ? 140 : ((TrackTaskbarItems || TrackMusicAudio) ? 240 : 600));
+                Thread.Sleep(TrackMusicAudio ? 160 : 500);
             }
         }
 
@@ -1938,6 +1960,17 @@ namespace AgyPet
                 int SetDuckingPreference();
             }
 
+            static void ReleaseCom(object obj)
+            {
+                if (obj == null) return;
+                try
+                {
+                    if (Marshal.IsComObject(obj))
+                        Marshal.FinalReleaseComObject(obj);
+                }
+                catch { }
+            }
+
             public static float GetSystemOutputPeak()
             {
                 string unused;
@@ -1947,68 +1980,112 @@ namespace AgyPet
             public static float GetSystemAudioState(uint selfPid, HashSet<uint> excludePids, out string nowPlaying)
             {
                 nowPlaying = "";
+                IMMDeviceEnumerator enumerator = null;
                 try
                 {
                     Type t = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
                     if (t == null) return 0f;
-                    var enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(t);
-                    IMMDevice dev;
-                    if (enumerator.GetDefaultAudioEndpoint(0, 1, out dev) != 0 || dev == null) return 0f;
-                    object obj;
-                    Guid iid = IID_IAudioMeterInformation;
-                    if (dev.Activate(ref iid, 1, IntPtr.Zero, out obj) != 0 || obj == null) return 0f;
-                    float peak;
-                    ((IAudioMeterInformation)obj).GetPeakValue(out peak);
+                    enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(t);
+                    if (enumerator == null) return 0f;
 
-                    if (peak > 0.003f)
-                        nowPlaying = FindTopPlayingTitle(dev, selfPid, excludePids);
+                    // Probe eMultimedia (1) first, then eConsole (0) if needed for headsets configured as default communication/console output
+                    string track;
+                    float peak = ProbeEndpointAudio(enumerator, 1, selfPid, excludePids, out track);
+                    if (peak <= MascotCore.MusicActivePeakThreshold)
+                    {
+                        string consoleTrack;
+                        float consolePeak = ProbeEndpointAudio(enumerator, 0, selfPid, excludePids, out consoleTrack);
+                        if (consolePeak > peak)
+                        {
+                            peak = consolePeak;
+                            if (!string.IsNullOrEmpty(consoleTrack))
+                                track = consoleTrack;
+                        }
+                    }
 
+                    nowPlaying = track ?? "";
                     return peak;
                 }
                 catch { return 0f; }
+                finally { ReleaseCom(enumerator); }
             }
 
-            static string FindTopPlayingTitle(IMMDevice dev, uint selfPid, HashSet<uint> excludePids)
+            static float ProbeEndpointAudio(IMMDeviceEnumerator enumerator, int role, uint selfPid, HashSet<uint> excludePids, out string nowPlaying)
             {
+                nowPlaying = "";
+                IMMDevice dev = null;
+                object meterObj = null;
                 try
                 {
-                    object mgrObj;
+                    if (enumerator.GetDefaultAudioEndpoint(0, role, out dev) != 0 || dev == null) return 0f;
+
+                    float endpointPeak = 0f;
+                    Guid iid = IID_IAudioMeterInformation;
+                    if (dev.Activate(ref iid, 1, IntPtr.Zero, out meterObj) == 0 && meterObj != null)
+                        ((IAudioMeterInformation)meterObj).GetPeakValue(out endpointPeak);
+
+                    float sessionPeak;
+                    nowPlaying = InspectActiveSessions(dev, selfPid, excludePids, out sessionPeak);
+                    return Math.Max(endpointPeak, sessionPeak);
+                }
+                catch { return 0f; }
+                finally
+                {
+                    ReleaseCom(meterObj);
+                    ReleaseCom(dev);
+                }
+            }
+
+            static string InspectActiveSessions(IMMDevice dev, uint selfPid, HashSet<uint> excludePids, out float maxSessionPeak)
+            {
+                maxSessionPeak = 0f;
+                object mgrObj = null;
+                IAudioSessionEnumerator enumerator = null;
+                try
+                {
                     Guid mgrIid = IID_IAudioSessionManager2;
                     if (dev.Activate(ref mgrIid, 1, IntPtr.Zero, out mgrObj) != 0 || mgrObj == null) return "";
                     var mgr = mgrObj as IAudioSessionManager2;
                     if (mgr == null) return "";
-                    IAudioSessionEnumerator enumerator;
                     if (mgr.GetSessionEnumerator(out enumerator) != 0 || enumerator == null) return "";
                     int count;
                     if (enumerator.GetCount(out count) != 0 || count <= 0) return "";
 
                     uint bestPid = 0;
-                    float bestPeak = 0.001f;
+                    float bestPeak = MascotCore.MusicActivePeakThreshold;
                     string bestDisplay = "";
 
                     for (int i = 0; i < count; i++)
                     {
-                        object sessObj;
-                        if (enumerator.GetSession(i, out sessObj) != 0 || sessObj == null) continue;
-                        var ctrl = sessObj as IAudioSessionControl2;
-                        if (ctrl == null) continue;
-                        int state;
-                        if (ctrl.GetState(out state) != 0 || state != 1) continue;
-                        uint pid;
-                        if (ctrl.GetProcessId(out pid) != 0 || pid == 0 || pid == selfPid) continue;
-                        if (excludePids != null && excludePids.Contains(pid)) continue;
-                        if (ctrl.IsSystemSoundsSession() == 0) continue;
+                        object sessObj = null;
+                        try
+                        {
+                            if (enumerator.GetSession(i, out sessObj) != 0 || sessObj == null) continue;
+                            var ctrl = sessObj as IAudioSessionControl2;
+                            if (ctrl == null) continue;
+                            int state;
+                            if (ctrl.GetState(out state) != 0 || state != 1) continue;
+                            uint pid;
+                            if (ctrl.GetProcessId(out pid) != 0 || pid == 0 || pid == selfPid) continue;
+                            if (excludePids != null && excludePids.Contains(pid)) continue;
+                            if (ctrl.IsSystemSoundsSession() == 0) continue;
 
-                        float sPeak = 0f;
-                        var meter = sessObj as IAudioMeterInformation;
-                        if (meter != null) meter.GetPeakValue(out sPeak);
-                        if (sPeak < bestPeak) continue;
+                            float sPeak = 0f;
+                            var meter = sessObj as IAudioMeterInformation;
+                            if (meter != null) meter.GetPeakValue(out sPeak);
+                            if (sPeak > maxSessionPeak) maxSessionPeak = sPeak;
+                            if (sPeak <= bestPeak) continue;
 
-                        bestPeak = sPeak;
-                        bestPid = pid;
-                        string disp;
-                        if (ctrl.GetDisplayName(out disp) == 0 && !string.IsNullOrWhiteSpace(disp) && !disp.StartsWith("@", StringComparison.Ordinal))
-                            bestDisplay = disp;
+                            bestPeak = sPeak;
+                            bestPid = pid;
+                            string disp;
+                            if (ctrl.GetDisplayName(out disp) == 0 && !string.IsNullOrWhiteSpace(disp) && !disp.StartsWith("@", StringComparison.Ordinal))
+                                bestDisplay = disp;
+                        }
+                        finally
+                        {
+                            ReleaseCom(sessObj);
+                        }
                     }
 
                     if (bestPid == 0) return "";
@@ -2025,6 +2102,11 @@ namespace AgyPet
                     catch { return MascotCore.CleanNowPlayingTitle(bestDisplay); }
                 }
                 catch { return ""; }
+                finally
+                {
+                    ReleaseCom(enumerator);
+                    ReleaseCom(mgrObj);
+                }
             }
         }
 

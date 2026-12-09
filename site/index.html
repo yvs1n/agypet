@@ -54,7 +54,7 @@
         "name": "AgyPet",
         "applicationCategory": "DeveloperApplication",
         "operatingSystem": "Windows 10, Windows 11, macOS 11+, Linux",
-        "softwareVersion": "1.0.5",
+        "softwareVersion": "1.0.6",
         "license": "https://opensource.org/licenses/MIT",
         "description": "A single-file install-and-play pixel companion overlay for Google Antigravity App, Antigravity IDE, Antigravity CLI, and Google Gemini Desktop App across Windows, macOS, and Linux.",
         "featureList": [
@@ -63,7 +63,7 @@
           "Google Gemini Desktop App integration (Gemini.exe / Gemini.app) with automatic Gemini Sparkle skin & menu switching, composer/mini-chat bar perching, and activity classification",
           "9 selectable zero-glitch placement transitions (Smooth Glide, Arc Hop, Sky Swoop, Playful Skips, Sonic Dash, Portal Warp, Spring Bounce, Gentle Float, Snap) with mid-flight path reversal and linear size scaling",
           "Start menu & taskbar stability, first-run interactive Setup Walkthrough, strict banner/status-bar quota detection, and single-bar away-only milestone progress bubbles",
-          "Optional Headphones (Music Notes) synced to system audio across Windows, macOS, and Linux",
+          "Optional Headphones (Music Notes) synced to system audio across Windows, macOS, and Linux, plus global New Year's Cap and Falling Snow toggles under Appearance",
           "Continuous Size slider (2.4 to 7.2 px), anchored cursor-following pupils, fullscreen auto-hide, and native agy CLI terminal perching"
         ],
         "screenshot": "./og-screen.png",
@@ -249,11 +249,13 @@
               </div>
             </div>
 
-            <div class="sim-group" role="group" aria-label="Mascot size, headphones, and motion">
+            <div class="sim-group" role="group" aria-label="Mascot size, headphones, seasonal toggles, and motion">
               <button type="button" class="chip-btn chip-eq" id="btn-headphones" aria-pressed="false">
                 <span>Headphones</span>
                 <span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>
               </button>
+              <button type="button" class="chip-btn" id="btn-cap" aria-pressed="false">New Year's Cap</button>
+              <button type="button" class="chip-btn" id="btn-snow" aria-pressed="false">Snow</button>
               <label class="size-slider-wrap" for="size-slider">
                 <span class="size-slider-label">Size</span>
                 <input type="range" class="size-slider" id="size-slider" min="2.4" max="7.2" step="0.1" value="4.2" aria-label="Mascot size" />
@@ -697,9 +699,9 @@
           <article class="feature-card reveal-on-scroll">
             <div class="feature-head">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-              <h3 class="feature-title">Setup Walkthrough, headphones &amp; strict quota</h3>
+              <h3 class="feature-title">Setup Walkthrough, headphones, seasonal flair &amp; quota</h3>
             </div>
-            <p class="feature-body">Quick 4-tile skin switcher, right-side live toggles, and grouped menus keep Skin, Placement, Behavior, and Preferences tidy while instant audio detection syncs headphones and close notes. Rounded website-styled popups name the active chat without covering prompts.</p>
+            <p class="feature-body">Quick 4-tile skin switcher, global <strong>New Year's Cap</strong> &amp; <strong>Falling Snow</strong> toggles under Appearance, and grouped menus keep Skin, Placement, Behavior, and Preferences tidy while dedicated Core Audio polling syncs headphones cleanly without drops.</p>
             <div class="bento-widget bento-audio-row">
               <canvas class="bento-canvas" id="bento-audio-canvas" width="84" height="68" aria-hidden="true"></canvas>
               <div class="bento-audio-meta">
@@ -783,7 +785,7 @@
               </span>
               <span class="contributor-meta">
                 <strong>@Dunya2200</strong>
-                <span>Prompt box bounds, Pin/Lock, Headphones &amp; Auto-updates</span>
+                <span>Prompt box bounds, Pin/Lock, Headphones, New Year's Cap &amp; Auto-updates</span>
               </span>
             </a>
 

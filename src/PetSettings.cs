@@ -112,6 +112,8 @@ namespace AgyPet
         public bool PinAboveTaskbar { get; set; }
         public bool LockPosition { get; set; }
         public bool Headphones { get; set; }
+        public bool NewYearsCap { get; set; }
+        public bool IdleSnow { get; set; }
         public bool DarkEyes { get; set; }
         public bool StartWithWindows { get; set; }
         public bool AutoUpdate { get; set; }
@@ -178,6 +180,8 @@ namespace AgyPet
             PinAboveTaskbar = false;
             LockPosition = false;
             Headphones = false;
+            NewYearsCap = false;
+            IdleSnow = false;
             DarkEyes = false;
             StartWithWindows = false;
             AutoUpdate = true;

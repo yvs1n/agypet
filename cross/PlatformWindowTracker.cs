@@ -960,7 +960,7 @@ namespace AgyPet
                         latestAudioPeak = pk;
                         if (!string.IsNullOrWhiteSpace(track))
                             latestNowPlaying = track;
-                        else if (pk <= 0.001f)
+                        else if (pk <= MascotCore.MusicActivePeakThreshold)
                             latestNowPlaying = "";
                     }
                     catch

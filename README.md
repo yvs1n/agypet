@@ -78,7 +78,7 @@ Switch live at any time from the right-click menu, Menu Bar, or System Tray — 
 - **Fullscreen Auto-Hide (Windows, macOS & Linux)**: Automatically hides whenever another app (YouTube, games, media players, presentations) goes fullscreen on the same screen, while staying visible & properly bounded when Antigravity, Gemini, or `agy` CLI is fullscreen.
 - **20 Live Reactions & Strict Quota Detection**: Covers coding, agent, voice, and rest states plus **`LowUsage`** (`5H` / `WK` / `5+W` low-battery gauge + persistent tired eyes & temple sweat) and **`QuotaExhausted`** (slumped posture, flashing empty battery, flipping reset hourglass). Quota inspection is restricted strictly to bottom status bars and composer banners (zero false triggers from chat code, suppressed in Gemini, and cleared on account switch).
 - **Away-Only Progress Chatbox Bubbles & Hover Cards**: Progress milestone chatbox popups only appear while outside the app with the active chat title at the top so your prompt box never gets covered; hovering while away shows scrollable multi-session cards (`estimated` labeled honestly) and the playing track (`♪ <Track>`).
-- **Tactile Tap, Dance, Headphones & Scaling**: Left-clicking pets with tight rising stars (wakes from `Sleeping` with a brief wince), 3× clicks dance (`Idle`) or wince (`> <` when working), instant **Headphones (Music Notes)** follow WASAPI/`CoreAudio`/ALSA playback smoothly, and continuous scaling spans `2.4–7.2 px` (`60%–171%`).
+- **Tactile Tap, Dance, Headphones, New Year's Cap & Falling Snow**: Left-clicking pets with tight rising stars (wakes from `Sleeping` with a brief wince), 3× clicks dance (`Idle`) or wince (`> <` when working), global **Appearance** toggles add a cozy **New Year's Cap** (snug across Classic, Dark, Light, and tapered for Gemini) and continuous **Falling Snow**, **Headphones (Music Notes)** follow WASAPI/`CoreAudio`/ALSA playback cleanly across quiet beats and track gaps, and continuous scaling spans `2.4–7.2 px` (`60%–171%`).
 
 ---
 
@@ -104,12 +104,12 @@ Switch live at any time from the right-click menu, Menu Bar, or System Tray — 
 | :--- | :--- | :--- | :--- |
 | **Typing** | Streaming reply or you typing in prompt / CLI | **Speaking** | Antigravity speaking in Voice Mode |
 | **Thinking** | Planner reasoning before tool calls | **Multitasking** | Away / minimized with 2+ active sessions |
-| **Working** | `edit_file`, `write_file`, code edits | **Background** | Chat finished with live dev server running |
-| **Terminal** | `run_command` / shell execution | **Alert** | Permission or confirmation needed |
+| **Working** | `edit_file`, `write_file`, `replace_file_content`, code edits | **Background** | Chat finished with live dev server running |
+| **Terminal** | `run_command`, `command_status`, shell execution | **Alert** | Permission or confirmation needed |
 | **Browsing** | Live browser agent & DevTools | **Question** | `ask_question` awaiting your choice |
 | **Delegating** | `invoke_subagent`, `swarm`, `run_workflow` | **Done** | Turn finished celebration |
-| **Reading** | `read_file`, `grep`, `glob`, `list` | **LowUsage** | Low `5H` / `WK` model quota warning |
-| **Searching** | `search_web`, `search_marketplace`, `fetch` | **QuotaExhausted** | Usage finished (`429` / reset countdown) |
+| **Reading** | `read_file`, `view_file`, `grep`, `glob`, `list` | **LowUsage** | Low `5H` / `WK` model quota warning |
+| **Searching** | `search_web`, `find_by_name`, `search_marketplace`, `fetch` | **QuotaExhausted** | Usage finished (`429` / reset countdown) |
 | **Listening** | Dictation mic active / user speaking in Voice | **Error** | Tool or turn failure |
 | **Idle** | Ready at rest | **Sleeping** | Quiet after extended idle (click to wake) |
 
@@ -122,7 +122,7 @@ Switch live at any time from the right-click menu, Menu Bar, or System Tray — 
 - **Hover (when outside Antigravity)**: Opens the scrollable multi-session pixel chatbox card (explicitly labeling `(estimated)` when approximating without a checklist).
 - **Menu Bar (macOS) / Right-click & System Tray (Windows & Linux)** — anchored cleanly above the mascot with right-side toggles that stay open while tweaking settings:
   - **Quick Skin Switcher (Top Card)**: 4 live pixel-art skin buttons (**Classic**, **Dark**, **Light**, **Gemini**) + live mood status pill right at the top of the right-click menu.
-  - **Appearance**: **Menu & Popup Theme**, **Auto-Switch to Gemini in Gemini App**, **Size** (`2.4–7.2 px` live slider), **Headphones (Music Notes)**, and **Classic Dark Eyes (White Glint)**.
+  - **Appearance**: **Menu & Popup Theme**, **Auto-Switch to Gemini in Gemini App**, **Size** (`2.4–7.2 px` live slider), **Headphones (Music Notes)**, **New Year's Cap**, **Falling Snow**, and **Classic Dark Eyes (White Glint)**.
   - **Placement & Motion**: **Location When Away / Minimized**, **CLI Terminal Placement**, **Transition Animation** (`Smooth Glide`, `Arc Hop`, `Sky Swoop`, `Playful Skips`, `Sonic Dash`, `Portal Warp`, `Spring Bounce`, `Gentle Float`, `Snap`), **Pin Above Taskbar / Dock**, **Lock Position**, and **Snap Back to Chatbox**.
   - **Behavior & Display**: **Auto-Hide** (`Hide When Inactive`, `Hide When Minimized`, `Hide When Other App Is Fullscreen`), **Show Hover Session Card**, and **Show Progress Chat Bubble**.
   - **Preview Mood (`20` states)** and **Preferences & Updates** (**Language**: English / Português (Brasil), **Launch on Login**, **Auto-Check Updates**, **Check for Updates**, **Setup Walkthrough...**, **Send Feedback**).
@@ -155,7 +155,7 @@ dotnet build cross/AgyPet.Cross.csproj -c Release                       # Releas
 
 ### Contributors
 
-- **[@Dunya2200](https://github.com/Dunya2200)** — Inner prompt box bounds, Pin Above Taskbar & Lock Position (`PR #8`), headphones music foundation, Z-order perch persistence, and startup path sync (`PR #10`), **Classic Dark Eyes** suggestion (`#13`), and hourly & startup auto-install updater (`PR #14`)
+- **[@Dunya2200](https://github.com/Dunya2200)** — Inner prompt box bounds, Pin Above Taskbar & Lock Position (`PR #8`), headphones music foundation, Z-order perch persistence, and startup path sync (`PR #10`), **Classic Dark Eyes** (`#13`), hourly & startup auto-install updater (`PR #14`), and **New Year's Cap** (`#15`)
 - **[@s6-r1](https://github.com/s6-r1)** — macOS Menu Bar status item, Universal `lipo` packaging & above-Dock default (`PR #9`, `PR #12`)
 - **[@Bobdo-b](https://github.com/Bobdo-b)** — Taskbar left/middle/right & bottom-middle docking (`#1`) and Auto-Hide when inactive or minimized (`PR #7`)
 - **[@Manufacturing-Downtime](https://github.com/Manufacturing-Downtime)** — Requested Auto-Hide when inactive or minimized (`#3`)

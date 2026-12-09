@@ -1060,6 +1060,40 @@ namespace AgyPet
             "....OC..........CO....",
         };
 
+        // Editable 22 x 7 pixel-art New Year's cap mask (0.5px grid, centered at x = 5.5):
+        //  'R' = crimson cap fabric, 'S' = shaded fold on drooping tip,
+        //  'W' = fluffy white fur brim highlight, 'F' = softer white fur lower rim,
+        //  'G' = festive gold New Year emblem, 'P' = drooping pom-pom
+        public static readonly string[] NewYearsCapMask =
+        {
+            "........RRRRR.........",
+            ".....SSRRRRRRR........",
+            "...PPSSRRRRRRRRR......",
+            "..PPP..RRRRRRRRRR.....",
+            "...P...RRRRRRRRRR.....",
+            ".....WWWWWGGWWWWW.....",
+            ".....FFFFFFFFFFFF.....",
+        };
+
+        // Tapered snug-fit 22 x 7 cap tailored to Gemini's angled top sparkle spire
+        public static readonly string[] GeminiNewYearsCapMask =
+        {
+            ".........RRRR.........",
+            ".......SSRRRRR........",
+            ".....PPSSRRRRRR.......",
+            "....PPP..RRRRRRR......",
+            ".....P...RRRRRRR......",
+            ".......WWWGGWWW.......",
+            "......FFFFFFFFFF......",
+        };
+
+        public static double GetNewYearsCapY(string skin, bool compact)
+        {
+            bool isGemini = NormalizeSkin(skin) == GeminiSkin;
+            if (isGemini) return compact ? 0.05 : -0.45;
+            return compact ? 0.15 : -1.45;
+        }
+
         // Compact rounded capsule for Sleeping (30 x 27)
         public static readonly string[] AgyCompactMask =
         {
@@ -1295,6 +1329,9 @@ namespace AgyPet
         // Smoothed audio playback detector shared across Windows (WASAPI) and macOS/Linux (CoreAudio/ALSA):
         // Simple, immediate music detection: turns on as soon as output audio is heard,
         // holds briefly (1.2s) across soft gaps, and suppresses automatically during Voice Mode.
+        public const float MusicActivePeakThreshold = 0.0004f;
+        public const double MusicSilenceHoldSeconds = 2.8;
+
         public static bool UpdateMusicPlaybackState(
             float peak,
             bool inVoiceMode,
@@ -1311,7 +1348,7 @@ namespace AgyPet
                 return false;
             }
 
-            if (peak > 0.003f)
+            if (peak > MusicActivePeakThreshold)
             {
                 audioFirstSeenUtc = nowUtc;
                 lastAudioActiveUtc = nowUtc;
@@ -1320,7 +1357,7 @@ namespace AgyPet
             }
 
             if (wasPlaying && lastAudioActiveUtc != DateTime.MinValue &&
-                (nowUtc - lastAudioActiveUtc).TotalSeconds <= 1.2)
+                (nowUtc - lastAudioActiveUtc).TotalSeconds <= MusicSilenceHoldSeconds)
             {
                 return true;
             }
@@ -1759,6 +1796,52 @@ namespace AgyPet
             bool anyMinimized = isAppMinimized || isCliMinimized;
             if (hideWhenMinimized && anyMinimized && !hasVisibleTarget) return true;
             return false;
+        }
+
+        public const int IdleSnowFlakeCount = 16;
+
+        public struct SnowFlakeSample
+        {
+            public double X;
+            public double Y;
+            public double Size;
+            public double Alpha;
+            public bool Background;
+            public bool Star;
+        }
+
+        // Deterministic parametric winter snowfall in mascot local coordinates (X: -2.8..13.8, Y: -3.2..8.6)
+        public static SnowFlakeSample SampleIdleSnowFlake(int index, double tSec)
+        {
+            uint h = unchecked((uint)((index + 1) * 2654435761u));
+            double r1 = (h & 0xFF) / 255.0;
+            double r2 = ((h >> 8) & 0xFF) / 255.0;
+            double r3 = ((h >> 16) & 0xFF) / 255.0;
+
+            bool background = (index % 2) == 1;
+            bool star = !background && (index == 0 || index == 8);
+            double slot = (index + 0.5) / IdleSnowFlakeCount;
+            double baseX = -2.8 + slot * 16.6 + (r1 - 0.5) * 0.9;
+            double speed = background ? (0.11 + r2 * 0.06) : (0.16 + r2 * 0.08);
+            double progress = (tSec * speed + r3) % 1.0;
+            if (progress < 0) progress += 1.0;
+
+            double y = -3.2 + progress * 11.8;
+            double sway = Math.Sin(tSec * (1.2 + r1 * 0.9) + r2 * 6.28318) * (background ? 0.45 : 0.68);
+            double fadeIn = Math.Min(1.0, progress / 0.16);
+            double fadeOut = Math.Min(1.0, (1.0 - progress) / 0.20);
+            double env = Math.Max(0.0, Math.Min(fadeIn, fadeOut));
+            double maxAlpha = background ? 0.50 : 0.88;
+
+            return new SnowFlakeSample
+            {
+                X = baseX + sway,
+                Y = y,
+                Size = background ? 0.28 : (star ? 0.36 : 0.38 + r1 * 0.08),
+                Alpha = env * maxAlpha,
+                Background = background,
+                Star = star
+            };
         }
     }
 }

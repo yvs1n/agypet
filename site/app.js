@@ -327,6 +327,53 @@
     "....OC..........CO....",
   ];
 
+  const NEW_YEARS_CAP_MASK = [
+    "........RRRRR.........",
+    ".....SSRRRRRRR........",
+    "...PPSSRRRRRRRRR......",
+    "..PPP..RRRRRRRRRR.....",
+    "...P...RRRRRRRRRR.....",
+    ".....WWWWWGGWWWWW.....",
+    ".....FFFFFFFFFFFF.....",
+  ];
+
+  const GEMINI_NEW_YEARS_CAP_MASK = [
+    ".........RRRR.........",
+    ".......SSRRRRR........",
+    ".....PPSSRRRRRR.......",
+    "....PPP..RRRRRRR......",
+    ".....P...RRRRRRR......",
+    ".......WWWGGWWW.......",
+    "......FFFFFFFFFF......",
+  ];
+
+  function sampleSnowFlake(index, tSec) {
+    const h = Math.imul(index + 1, 2654435761) >>> 0;
+    const r1 = (h & 0xFF) / 255;
+    const r2 = ((h >>> 8) & 0xFF) / 255;
+    const r3 = ((h >>> 16) & 0xFF) / 255;
+    const bg = (index % 2) === 1;
+    const star = !bg && (index === 0 || index === 8);
+    const slot = (index + 0.5) / 16;
+    const baseX = -2.8 + slot * 16.6 + (r1 - 0.5) * 0.9;
+    const speed = bg ? (0.11 + r2 * 0.06) : (0.16 + r2 * 0.08);
+    let progress = (tSec * speed + r3) % 1;
+    if (progress < 0) progress += 1;
+    const y = -3.2 + progress * 11.8;
+    const sway = Math.sin(tSec * (1.2 + r1 * 0.9) + r2 * 6.28318) * (bg ? 0.45 : 0.68);
+    const fadeIn = Math.min(1, progress / 0.16);
+    const fadeOut = Math.min(1, (1 - progress) / 0.20);
+    const env = Math.max(0, Math.min(fadeIn, fadeOut));
+    return {
+      x: baseX + sway,
+      y,
+      size: bg ? 0.28 : (star ? 0.36 : 0.38 + r1 * 0.08),
+      alpha: env * (bg ? 0.50 : 0.88),
+      bg,
+      star
+    };
+  }
+
   const CACHE = {
     classic: {
       normal: buildMaskCache('classic', 'normal'),
@@ -413,7 +460,10 @@
     }
 
     // Edge-to-edge physical pixel rounding guarantees zero transparent 1px seams through any mascot!
-    const dot = (fill, x, y, dw = 1, dh = 1, inSprite = true) => {
+    const dot = (fill, x, y, dw = 1, dh = 1, inSprite = true, alpha = 1) => {
+      if (alpha <= 0.02) return;
+      ctx.save();
+      if (alpha < 0.999) ctx.globalAlpha = alpha;
       ctx.fillStyle = fill;
       const rx = inSprite ? 5.5 + (x - 5.5) * spriteSx : x;
       const ry = inSprite ? 9.0 + (y - 9.0) * spriteSy : y;
@@ -426,6 +476,7 @@
       const x2 = Math.round((bx + rw * px) * dpr);
       const y2 = Math.round((by + rh * px) * dpr);
       ctx.fillRect(x1, y1, Math.max(1, x2 - x1), Math.max(1, y2 - y1));
+      ctx.restore();
     };
 
     const shape = (fill, x, y, rows, inSprite = false) => {
@@ -451,6 +502,18 @@
     const armRL = bodyColorAt(safeSkin, 9.4, 5.4);
     const armRaisedL = bodyColorAt(safeSkin, 2.0, 3.7);
     const armRaisedR = bodyColorAt(safeSkin, 9.0, 3.7);
+
+    const capOn = !!(state && state.cap);
+    const snowOn = !!(state && state.snow);
+    const tSec = tick * 0.08;
+    if (snowOn) {
+      for (let i = 0; i < 16; i++) {
+        const f = sampleSnowFlake(i, tSec);
+        if (!f.bg || f.alpha <= 0.02) continue;
+        const bCol = isLight ? '#94A3B8' : (isDark ? '#52525B' : '#94A3B8');
+        dot(bCol, f.x, f.y, f.size, f.size, false, f.alpha);
+      }
+    }
 
     const maskKey = compact ? 'compact' : (dancing && hopStep === 0 ? 'danceL' : (dancing && hopStep === 2 ? 'danceR' : 'normal'));
     const cells = CACHE[safeSkin][maskKey];
@@ -751,8 +814,10 @@
         }
         dot(armRaisedL, 1.1, 3.7, 0.5, 1.0); dot(armRaisedR, 9.4, 3.7, 0.5, 1.0);
         if (tick % 10 >= 2) {
-          dot(isMono ? mWhite : '#F59E0B', 5.0, -2.3, 1, 2.2, false);
-          dot(isMono ? mWhite : '#F59E0B', 5.0, 0.3, 1, 0.8, false);
+          const abx = capOn ? 8.6 : 5.0;
+          const aby = capOn ? -2.0 : -2.3;
+          dot(isMono ? mWhite : '#F59E0B', abx, aby, 1, 2.2, false);
+          dot(isMono ? mWhite : '#F59E0B', abx, aby + 2.6, 1, 0.8, false);
         }
         break;
       case 'Question':
@@ -769,8 +834,10 @@
         dot(bodyColorAt(safeSkin, 9.0, 3.7), 9.5, 3.7, 0.5, 1.1);
         dot(bodyColorAt(safeSkin, 9.0, 3.3), 8.8, 3.3, 0.7, 0.5);
         if (tick % 16 >= 2) {
-          shape(isMono ? mWhite : '#38BDF8', 4.0, -2.3, [".##.", "...#", "..#."]);
-          dot(isMono ? mWhite : '#38BDF8', 6.0, 0.5, 0.9, 0.9, false);
+          const qbx = capOn ? 7.8 : 4.0;
+          const qby = capOn ? -2.2 : -2.3;
+          shape(isMono ? mWhite : '#38BDF8', qbx, qby, [".##.", "...#", "..#."]);
+          dot(isMono ? mWhite : '#38BDF8', qbx + 2.0, qby + 2.8, 0.9, 0.9, false);
         }
         break;
       case 'Delegating': {
@@ -810,8 +877,10 @@
         dot(armRaisedL, 1.1, 3.7, 0.5, 1.0); dot(armRaisedR, 9.4, 3.7, 0.5, 1.0);
         if (tick % 8 >= 2) {
           const errCol = isMono ? mWhite : '#EF4444';
-          dot(errCol, 5.0, -3.4, 1.0, 2.2, false);
-          dot(errCol, 5.0, -0.8, 1.0, 0.85, false);
+          const emx = capOn ? 8.8 : 5.0;
+          const emy = capOn ? -2.2 : -3.4;
+          dot(errCol, emx, emy, 1.0, 2.2, false);
+          dot(errCol, emx, emy + 2.6, 1.0, 0.85, false);
         }
         break;
       }
@@ -984,7 +1053,7 @@
         const lift2 = (t2 <= 3 ? t2 : 6 - t2) * liftScale;
         const c1 = isMono ? mWhite : '#38BDF8';
         const c2 = isMono ? mSilver : '#F8C618';
-        const lx = compact ? -0.25 : 0.25;
+        const lx = (compact ? -0.25 : 0.25) - (capOn && !compact ? 0.55 : 0);
         const ly = (compact ? 0.95 : -0.05) - lift1;
         dot(c1, lx, ly, 1.75, 0.38, false);
         dot(c1, lx, ly + 0.38, 0.38, 0.95, false);
@@ -999,6 +1068,49 @@
       }
     }
 
+    if (capOn) {
+      const capMask = isGemini ? GEMINI_NEW_YEARS_CAP_MASK : NEW_YEARS_CAP_MASK;
+      const capX = dancing ? (hopStep === 0 ? -0.18 : (hopStep === 2 ? 0.18 : 0)) : 0;
+      const capY = isGemini ? (compact ? 0.05 : -0.45) : (compact ? 0.15 : -1.45);
+      const lively = dancing || mood === 'Done';
+      const tipDx = Math.sin(tSec * (lively ? 6.0 : 2.1)) * (lively ? 0.16 : 0.06);
+      const pomDy = lively ? -Math.abs(Math.sin(tSec * 5.5)) * 0.20 : Math.cos(tSec * 2.1) * 0.05;
+      const cRed = isMono ? mSilver : '#DC2626';
+      const cShade = isMono ? mDim : '#991B1B';
+      const cTop = isMono ? mWhite : '#F8FAFC';
+      const cBot = isMono ? mSilver : '#CBD5E1';
+      const cGold = isMono ? mWhite : '#F8C618';
+      for (let r = 0; r < capMask.length; r++) {
+        const row = capMask[r];
+        for (let c = 0; c < row.length; c++) {
+          const ch = row[c];
+          if (ch === '.') continue;
+          const fill = ch === 'R' ? cRed : (ch === 'S' ? cShade : (ch === 'W' ? cTop : (ch === 'F' ? cBot : (ch === 'G' ? cGold : cTop))));
+          const co = ch === 'P' ? tipDx * 1.35 : (r <= 1 ? tipDx * (1 - r * 0.4) : 0);
+          const cyo = ch === 'P' ? pomDy : (r === 0 ? pomDy * 0.35 : 0);
+          const bleedR = c + 1 < row.length && row[c + 1] === ch ? 0.03 : 0;
+          const bleedB = r + 1 < capMask.length && capMask[r + 1][c] === ch ? 0.03 : 0;
+          dot(fill, capX + c * 0.5 + co, capY + r * 0.5 + cyo, 0.5 + bleedR, 0.5 + bleedB);
+        }
+      }
+    }
+
+    if (snowOn) {
+      const soften = mood !== 'Idle' && mood !== 'Sleeping' && mood !== 'Done';
+      for (let i = 0; i < 16; i++) {
+        const f = sampleSnowFlake(i, tSec);
+        if (f.bg || f.alpha <= 0.02) continue;
+        const a = soften ? f.alpha * 0.72 : f.alpha;
+        const sCol = isLight ? '#CBD5E1' : (isDark ? (f.star ? '#F4F4F5' : '#A1A1AA') : (f.star ? '#F8FAFC' : '#BAE6FD'));
+        if (f.star) {
+          dot(sCol, f.x - f.size * 0.55, f.y, f.size * 1.75, f.size * 0.55, false, a);
+          dot(sCol, f.x + f.size * 0.05, f.y - f.size * 0.55, f.size * 0.55, f.size * 1.75, false, a);
+        } else {
+          dot(sCol, f.x, f.y, f.size, f.size, false, a);
+        }
+      }
+    }
+
     if (hurt) {
       const ey = (compact ? 3.85 : 3.05) + gemShiftY;
       dot(eyeMain, 3.65, ey, 0.4, 0.35); dot(eyeMain, 4.05, ey + 0.32, 0.45, 0.35); dot(eyeMain, 3.65, ey + 0.64, 0.4, 0.35);
@@ -1008,12 +1120,13 @@
       const dy = (6 - Math.min(6, pressT)) * 0.16;
       const leftStar = isDark ? '#F4F4F5' : (isLight ? '#202124' : '#FFF6D6');
       const rightStar = isDark ? '#A1A1AA' : (isLight ? '#5E5E55' : '#38BDF8');
-      dot(leftStar, 1.55, -0.75 - dy, 0.38, 1.08, false);
-      dot(leftStar, 1.20, -0.40 - dy, 1.08, 0.38, false);
+      const slx = capOn ? 0.55 : 1.55;
+      dot(leftStar, slx, -0.75 - dy, 0.38, 1.08, false);
+      dot(leftStar, slx - 0.35, -0.40 - dy, 1.08, 0.38, false);
       dot(rightStar, 9.05, -0.85 - dy, 0.38, 1.08, false);
       dot(rightStar, 8.70, -0.50 - dy, 1.08, 0.38, false);
       if (pressT >= 4) {
-        dot(isMono ? mSilver : '#F8C618', 2.35, 0.15 - dy * 0.5, 0.35, 0.35, false);
+        dot(isMono ? mSilver : '#F8C618', slx + 0.80, 0.15 - dy * 0.5, 0.35, 0.35, false);
         dot(isMono ? mWhite : '#FFF6D6', 8.15, 0.05 - dy * 0.5, 0.35, 0.35, false);
       }
     }
@@ -1113,6 +1226,8 @@
   let targetHeroPx = 4.2;
   let dictationOn = false;
   let headphonesOn = false;
+  let capOn = false;
+  let snowOn = false;
   let manualHoldUntil = 0;
   let userTypingTimer = 0;
   let motionPaused = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1650,13 +1765,29 @@
   hoverCard.addEventListener('mouseenter', openHover);
   hoverCard.addEventListener('mouseleave', closeHover);
 
-  // Precise continuous size slider & headphones preview toggle
+  // Precise continuous size slider & Appearance preview toggles
   const btnHeadphones = document.getElementById('btn-headphones');
   if (btnHeadphones) {
     btnHeadphones.addEventListener('click', () => {
       headphonesOn = !headphonesOn;
       btnHeadphones.setAttribute('aria-pressed', String(headphonesOn));
       renderHoverSessions(3);
+      renderAllOnce();
+    });
+  }
+  const btnCap = document.getElementById('btn-cap');
+  if (btnCap) {
+    btnCap.addEventListener('click', () => {
+      capOn = !capOn;
+      btnCap.setAttribute('aria-pressed', String(capOn));
+      renderAllOnce();
+    });
+  }
+  const btnSnow = document.getElementById('btn-snow');
+  if (btnSnow) {
+    btnSnow.addEventListener('click', () => {
+      snowOn = !snowOn;
+      btnSnow.setAttribute('aria-pressed', String(snowOn));
       renderAllOnce();
     });
   }
@@ -1934,7 +2065,7 @@
     if (tbAppMeta) drawMascot(tbAppMeta.ctx, tbAppMeta.w, tbAppMeta.h, 1.35, currentSkin === 'gemini' ? userPreferredSkin : currentSkin, 'Idle', globalTick, { centerY: true }, tbAppMeta.dpr);
     if (tbGemMeta) drawMascot(tbGemMeta.ctx, tbGemMeta.w, tbGemMeta.h, 1.35, 'gemini', 'Idle', globalTick, { centerY: true }, tbGemMeta.dpr);
     if (macTrayMeta) drawMascot(macTrayMeta.ctx, macTrayMeta.w, macTrayMeta.h, 1.15, 'light', 'Idle', 0, { centerY: true }, macTrayMeta.dpr);
-    drawMascot(heroMeta.ctx, heroMeta.w, heroMeta.h, renderHeroPx, currentSkin, heroMood, globalTick, { hurt: hurtTicks, press: pressTicks, dance: danceTicks, headphones: headphonesOn }, heroMeta.dpr, 3, simLookX, simLookY);
+    drawMascot(heroMeta.ctx, heroMeta.w, heroMeta.h, renderHeroPx, currentSkin, heroMood, globalTick, { hurt: hurtTicks, press: pressTicks, dance: danceTicks, headphones: headphonesOn, cap: capOn, snow: snowOn }, heroMeta.dpr, 3, simLookX, simLookY);
     moodTiles.forEach((t, i) => {
       const trackEyes = t.mood === 'Idle' || t.mood === 'LowUsage';
       if (!t.btn.hidden) drawMascot(t.ctx, t.w, t.h, 3.6, currentSkin, t.mood, globalTick + i * 3, 0, t.dpr, 3, trackEyes ? simLookX : 0, trackEyes ? simLookY : 0);

@@ -858,6 +858,24 @@ namespace AgyPet
             NotifyStateChanged();
         }
 
+        public void SetNewYearsCap(bool enabled)
+        {
+            settings.NewYearsCap = enabled;
+            settings.Save();
+            ApplyResolvedMascotState();
+            if (mascot != null) mascot.RefreshVisuals();
+            NotifyStateChanged();
+        }
+
+        public void SetIdleSnow(bool enabled)
+        {
+            settings.IdleSnow = enabled;
+            settings.Save();
+            ApplyResolvedMascotState();
+            if (mascot != null) mascot.RefreshVisuals();
+            NotifyStateChanged();
+        }
+
         public void ResetPosition()
         {
             settings.HasCustomFreePos = false;
@@ -1071,6 +1089,8 @@ namespace AgyPet
             }
             mascot.ShowHeadphones = settings.Headphones;
             mascot.IsPlayingMusic = settings.Headphones && (tracker.IsMusicPlaying || (previewMode && previewMood == MascotMood.Listening));
+            mascot.ShowNewYearsCap = settings.NewYearsCap;
+            mascot.ShowIdleSnow = settings.IdleSnow;
             mascot.DarkEyes = settings.DarkEyes;
             mascot.Mood = nextMood;
         }
@@ -2159,6 +2179,8 @@ namespace AgyPet
                 ActionRow(L.T("menu.size.reset"), () => ApplyPixelSize(PetSettings.DefaultPixelSize, true)),
                 MenuSeparator(),
                 CheckRow(L.T("menu.headphones"), settings.Headphones, () => SetHeadphones(!settings.Headphones)),
+                CheckRow(L.T("menu.new_years_cap"), settings.NewYearsCap, () => SetNewYearsCap(!settings.NewYearsCap)),
+                CheckRow(L.T("menu.idle_snow"), settings.IdleSnow, () => SetIdleSnow(!settings.IdleSnow)),
                 CheckRow(L.T("menu.dark_eyes"), settings.DarkEyes, () => SetDarkEyes(!settings.DarkEyes)),
             }));
 

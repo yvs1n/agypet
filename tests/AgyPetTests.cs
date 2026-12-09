@@ -602,18 +602,20 @@ namespace AgyPet.Tests
                 bool playing = false;
                 var t0 = new DateTime(2026, 11, 27, 17, 0, 0, DateTimeKind.Utc);
 
-                // Active output audio (> 0.003) turns headphones on immediately without startup lag
+                // Active output audio (> 0.0004) and quiet playback stay active immediately
                 AssertTrue(WindowTracker.UpdateMusicPlaybackState(0.25f, false, t0, ref first, ref last, ref playing),
                     "Active audio output should immediately enable headphones and music notes");
-                // Holds briefly across soft gaps (<= 1.2s)
-                AssertTrue(WindowTracker.UpdateMusicPlaybackState(0.001f, false, t0.AddMilliseconds(600), ref first, ref last, ref playing),
-                    "Should hold music state through brief quiet passages");
-                // Turns off cleanly after silence (> 1.2s)
-                AssertTrue(!WindowTracker.UpdateMusicPlaybackState(0.0f, false, t0.AddSeconds(1.8), ref first, ref last, ref playing),
+                AssertTrue(WindowTracker.UpdateMusicPlaybackState(0.0008f, false, t0.AddMilliseconds(500), ref first, ref last, ref playing),
+                    "Quiet audio playback should remain active without dropping headphones");
+                // Holds smoothly across quiet gaps & track transitions (<= 2.8s)
+                AssertTrue(WindowTracker.UpdateMusicPlaybackState(0.0001f, false, t0.AddSeconds(2.2), ref first, ref last, ref playing),
+                    "Should hold music state through brief quiet passages and track transitions");
+                // Turns off cleanly after sustained silence (> 2.8s)
+                AssertTrue(!WindowTracker.UpdateMusicPlaybackState(0.0f, false, t0.AddSeconds(3.6), ref first, ref last, ref playing),
                     "Should turn off music notes after sustained silence");
                 // Suppressed while Voice Mode is active
-                WindowTracker.UpdateMusicPlaybackState(0.3f, false, t0.AddSeconds(2.2), ref first, ref last, ref playing);
-                AssertTrue(!WindowTracker.UpdateMusicPlaybackState(0.3f, true, t0.AddSeconds(2.5), ref first, ref last, ref playing),
+                WindowTracker.UpdateMusicPlaybackState(0.3f, false, t0.AddSeconds(4.0), ref first, ref last, ref playing);
+                AssertTrue(!WindowTracker.UpdateMusicPlaybackState(0.3f, true, t0.AddSeconds(4.3), ref first, ref last, ref playing),
                     "Voice Mode must suppress music notes");
 
                 foreach (string skin in new[] { Mascot.ClassicSkin, Mascot.DarkSkin, Mascot.LightSkin })
@@ -1129,6 +1131,45 @@ namespace AgyPet.Tests
                     "{\"type\":\"PLANNER_RESPONSE\",\"status\":\"ERROR\",\"error\":\"Low usage warning; RESOURCE_EXHAUSTED 429 rate limit exceeded\"}"
                 });
                 AssertTrue(mixedErr.IsQuotaExhausted && !mixedErr.IsLowQuota, "QuotaExhausted supersedes IsLowQuota so tired & limit-reached never overlap");
+            });
+
+            Run("New Year's cap and Idle snowfall render smoothly across all skins and moods", () =>
+            {
+                var def = new PetSettings();
+                AssertTrue(!def.NewYearsCap && !def.IdleSnow, "NewYearsCap and IdleSnow should default to false");
+                AssertTrue(MascotCore.NewYearsCapMask.Length == 7 && MascotCore.NewYearsCapMask[0].Length == 22, "NewYearsCapMask stays 22x7");
+
+                foreach (string sk in new[] { Mascot.ClassicSkin, Mascot.DarkSkin, Mascot.LightSkin, Mascot.GeminiSkin })
+                {
+                    foreach (var md in new[] { MascotMood.Idle, MascotMood.Sleeping, MascotMood.Working, MascotMood.Done, MascotMood.Error, MascotMood.Alert, MascotMood.Question })
+                    {
+                        var bare = new Mascot(4.2, sk) { Mood = md, ShowHeadphones = true, IsPlayingMusic = true };
+                        bare.Snap(6);
+                        int bareGear = bare.GearLayer.Children.Count;
+
+                        var capped = new Mascot(4.2, sk) { Mood = md, ShowHeadphones = true, IsPlayingMusic = true, ShowNewYearsCap = true };
+                        capped.Snap(6);
+                        AssertTrue(capped.GearLayer.Children.Count > bareGear, sk + "/" + md + ": NewYearsCap renders cleanly onto GearLayer with headphones");
+                    }
+                }
+
+                var snowIdle = new Mascot(4.2, Mascot.ClassicSkin) { Mood = MascotMood.Idle, ShowIdleSnow = true };
+                snowIdle.Snap(10);
+                AssertTrue(snowIdle.BehindLayer.Children.Count >= 4 && snowIdle.AirLayer.Children.Count >= 4,
+                    "Falling snow renders parallax snowflakes in BehindLayer and AirLayer during Idle");
+
+                snowIdle.Mood = MascotMood.Working;
+                snowIdle.Snap(10);
+                AssertTrue(snowIdle.BehindLayer.Children.Count >= 4, "Falling snow continues seamlessly across active animations");
+
+                snowIdle.ShowIdleSnow = false;
+                snowIdle.Snap(10);
+                AssertEq(0, snowIdle.BehindLayer.Children.Count);
+
+                AssertEq(MascotMood.Reading, ActivityMonitor.MoodForTool("view_file"));
+                AssertEq(MascotMood.Searching, ActivityMonitor.MoodForTool("find_by_name"));
+                AssertEq(MascotMood.Terminal, ActivityMonitor.MoodForTool("command_status"));
+                AssertEq(MascotMood.Working, ActivityMonitor.MoodForTool("replace_file_content"));
             });
 
             Console.WriteLine("Tests complete: " + passed + " passed, " + failed + " failed.");

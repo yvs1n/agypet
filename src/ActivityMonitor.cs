@@ -1311,19 +1311,19 @@ namespace AgyPet
             string lower = tool.ToLowerInvariant();
             if (lower == "invoke_subagent" || lower == "swarm" || lower == "run_workflow" || lower == "define_subagent")
                 return MascotMood.Delegating;
-            if (lower == "run_command" || lower.Contains("terminal") || lower.Contains("shell") || lower.Contains("exec"))
+            if (lower == "run_command" || lower.Contains("terminal") || lower.Contains("shell") || lower.Contains("exec") || lower.Contains("command"))
                 return MascotMood.Terminal;
             if (lower.Contains("browser") || lower.Contains("navigate") || lower.Contains("screenshot") || lower.Contains("click") || lower.Contains("devtools"))
                 return MascotMood.Browsing;
-            if (lower.Contains("search") || lower.Contains("fetch") || lower.Contains("marketplace"))
+            if (lower.Contains("search") || lower.Contains("fetch") || lower.Contains("marketplace") || lower.Contains("find_"))
                 return MascotMood.Searching;
-            if (lower.Contains("read") || lower.Contains("glob") || lower.Contains("grep") || lower.Contains("list") || lower.Contains("resource"))
+            if (lower.Contains("read") || lower.Contains("glob") || lower.Contains("grep") || lower.Contains("list") || lower.Contains("resource") || lower.StartsWith("view_", StringComparison.Ordinal))
                 return MascotMood.Reading;
             if (lower.Contains("question") || lower.Contains("ask"))
                 return MascotMood.Question;
             if (lower.Contains("alert") || lower.Contains("error"))
                 return MascotMood.Alert;
-            if (lower.Contains("edit") || lower.Contains("write"))
+            if (lower.Contains("edit") || lower.Contains("write") || lower.Contains("replace"))
                 return MascotMood.Working;
             return MascotMood.Working;
         }
@@ -1331,19 +1331,25 @@ namespace AgyPet
         public static string DescribeTool(string tool, Dictionary<string, object> args)
         {
             string lower = (tool ?? "").ToLowerInvariant();
-            string path = args != null ? Unquote(Json.Str(args, "Path")) : "";
+            string path = "";
+            if (args != null)
+            {
+                path = Unquote(Json.Str(args, "Path"));
+                if (string.IsNullOrEmpty(path)) path = Unquote(Json.Str(args, "TargetFile"));
+                if (string.IsNullOrEmpty(path)) path = Unquote(Json.Str(args, "AbsolutePath"));
+            }
             string file = !string.IsNullOrEmpty(path) ? Path.GetFileName(path) : "";
 
-            if (lower == "read_file") return !string.IsNullOrEmpty(file) ? "Reading " + file : "Reading files";
-            if (lower == "edit_file") return !string.IsNullOrEmpty(file) ? "Editing " + file : "Editing code";
-            if (lower == "write_file") return !string.IsNullOrEmpty(file) ? "Writing " + file : "Writing file";
-            if (lower == "run_command")
+            if (lower == "read_file" || lower.StartsWith("view_", StringComparison.Ordinal)) return !string.IsNullOrEmpty(file) ? "Reading " + file : "Reading files";
+            if (lower == "edit_file" || lower.Contains("replace")) return !string.IsNullOrEmpty(file) ? "Editing " + file : "Editing code";
+            if (lower == "write_file" || lower == "write_to_file") return !string.IsNullOrEmpty(file) ? "Writing " + file : "Writing file";
+            if (lower == "run_command" || lower.Contains("command"))
             {
                 string summary = args != null ? Unquote(Json.Str(args, "toolSummary")) : "";
                 return !string.IsNullOrEmpty(summary) ? summary : "Running terminal command";
             }
             if (lower.Contains("browser") || lower.Contains("navigate")) return "Browsing web page";
-            if (lower.Contains("search")) return "Searching...";
+            if (lower.Contains("search") || lower.Contains("find_")) return "Searching...";
             if (lower.Contains("question") || lower.Contains("ask")) return "Waiting for your answer";
             if (lower.Contains("subagent")) return "Coordinating subagent";
             return MoodDefaultLabel(MoodForTool(tool));

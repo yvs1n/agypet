@@ -174,7 +174,9 @@ namespace AgyPet.CrossTests
                 bool playing = false;
                 var t0 = new DateTime(2026, 11, 27, 19, 0, 0, DateTimeKind.Utc);
                 AssertTrue(MascotCore.UpdateMusicPlaybackState(1.0f, false, t0, ref first, ref last, ref playing), "Active playback immediately turns headphones on");
-                AssertTrue(!MascotCore.UpdateMusicPlaybackState(0.0f, false, t0.AddSeconds(1.8), ref first, ref last, ref playing), "Silence turns headphones off cleanly");
+                AssertTrue(MascotCore.UpdateMusicPlaybackState(0.0008f, false, t0.AddMilliseconds(300), ref first, ref last, ref playing), "Quiet playback keeps headphones on");
+                AssertTrue(MascotCore.UpdateMusicPlaybackState(0.0f, false, t0.AddSeconds(2.2), ref first, ref last, ref playing), "Brief silence gap holds headphones");
+                AssertTrue(!MascotCore.UpdateMusicPlaybackState(0.0f, false, t0.AddSeconds(3.2), ref first, ref last, ref playing), "Sustained silence turns headphones off cleanly");
 
                 foreach (string skin in new[] { MascotView.ClassicSkin, MascotView.DarkSkin, MascotView.LightSkin, MascotView.GeminiSkin })
                 {
@@ -349,6 +351,38 @@ namespace AgyPet.CrossTests
                 var doneLowV = new MascotView(4.2, MascotView.ClassicSkin) { Mood = MascotMood.Done, IsLowUsage = true };
                 doneLowV.Snap(2);
                 AssertEq(14, doneLowV.AirLayer.Children.Count);
+            });
+
+            Run("Cross New Year's cap and Idle snowfall work across all skins and animations", () =>
+            {
+                var def = new PetSettings();
+                AssertTrue(!def.NewYearsCap && !def.IdleSnow, "Cross defaults keep NewYearsCap and IdleSnow off");
+
+                foreach (string sk in new[] { MascotView.ClassicSkin, MascotView.DarkSkin, MascotView.LightSkin, MascotView.GeminiSkin })
+                {
+                    foreach (var md in new[] { MascotMood.Idle, MascotMood.Sleeping, MascotMood.Working, MascotMood.Done, MascotMood.Error, MascotMood.Alert })
+                    {
+                        var bare = new MascotView(4.2, sk) { Mood = md };
+                        bare.Snap(6);
+                        int bareGear = bare.GearLayer.Children.Count;
+
+                        var capped = new MascotView(4.2, sk) { Mood = md, ShowNewYearsCap = true };
+                        capped.Snap(6);
+                        AssertTrue(capped.GearLayer.Children.Count > bareGear, sk + "/" + md + ": Cross NewYearsCap renders onto GearLayer");
+                    }
+                }
+
+                var snowV = new MascotView(4.2, MascotView.GeminiSkin) { Mood = MascotMood.Idle, ShowIdleSnow = true };
+                snowV.Snap(10);
+                AssertTrue(snowV.BehindLayer.Children.Count >= 4 && snowV.AirLayer.Children.Count >= 4, "Cross Falling snow adds flakes to BehindLayer & AirLayer");
+
+                snowV.Mood = MascotMood.Sleeping;
+                snowV.Snap(10);
+                AssertTrue(snowV.BehindLayer.Children.Count >= 4, "Cross Falling snow continues smoothly in Sleeping and other animations");
+
+                snowV.ShowIdleSnow = false;
+                snowV.Snap(10);
+                AssertEq(0, snowV.BehindLayer.Children.Count);
             });
 
             Console.WriteLine("Cross tests complete: " + passed + " passed, " + failed + " failed.");
