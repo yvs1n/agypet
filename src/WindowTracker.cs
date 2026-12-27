@@ -105,8 +105,22 @@ namespace AgyPet
         bool uiaStarted;
 
         AutomationElement cachedInputEl;
+        AutomationElement cachedCardEl;
+        AutomationElement cachedPaneRoot;
         IntPtr cachedInputHwnd = IntPtr.Zero;
-        int probeCycle;
+        double cachedCardTopTrim;
+        Rect lastComposerWinRect = Rect.Empty;
+        Rect lastFastCardRect = Rect.Empty;
+        DateTime lastCardResolveUtc = DateTime.MinValue;
+        DateTime lastWinRectChangeUtc = DateTime.MinValue;
+        DateTime lastVoiceProbeUtc = DateTime.MinValue;
+        DateTime lastMicRegProbeUtc = DateTime.MinValue;
+        bool cachedMicInUse;
+        DateTime lastChatTitleProbeUtc = DateTime.MinValue;
+        DateTime lastChromeQuotaProbeUtc = DateTime.MinValue;
+        DateTime lastGeminiProbeUtc = DateTime.MinValue;
+        IntPtr lastTitleProbeHwnd = IntPtr.Zero;
+        string lastOuterWinTitle = "";
         int loopTick;
         DateTime lastKeystrokeAt = DateTime.MinValue;
 
@@ -115,6 +129,8 @@ namespace AgyPet
             lastObservedQuotaText = "";
             probedQuotaText = "";
             VisibleQuotaText = "";
+            lastChatTitleProbeUtc = DateTime.MinValue;
+            lastChromeQuotaProbeUtc = DateTime.MinValue;
             loopTick = 0;
         }
 
@@ -691,6 +707,8 @@ namespace AgyPet
                 new PropertyCondition(AutomationElement.NameProperty, "Stop recording"),
                 new PropertyCondition(AutomationElement.NameProperty, "Dictating"));
 
+            var voiceOrDictationCond = new OrCondition(voiceCond, dictationCond);
+
             var taskbarItemCond = new OrCondition(
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
                 new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
@@ -702,39 +720,74 @@ namespace AgyPet
 
             while (true)
             {
+                bool activeHighRate = false;
                 try
                 {
+                    DateTime nowUtc = DateTime.UtcNow;
                     IntPtr h = probeHwnd;
                     bool isGem = probeIsGemini;
                     if (probeActive && h != IntPtr.Zero)
                     {
-                        Rect found = FindComposerCardRect(h, inputCond, isGem);
+                        Rect found = FindComposerCardRect(h, inputCond, isGem, nowUtc);
                         lock (chatLock) { probedChatBox = found; }
+                        activeHighRate = IsUserTyping || (nowUtc - lastWinRectChangeUtc).TotalMilliseconds < 1500;
 
-                        if (loopTick++ % 2 == 0)
+                        // Voice & dictation: fast registry check first; run combined single UIA scan only when mic is live,
+                        // voice/dictation is active, or on a 3s background cadence for muted voice state.
+                        if ((nowUtc - lastMicRegProbeUtc).TotalMilliseconds >= 600)
                         {
-                            ProbeVoiceAndDictation(h, voiceCond, dictationCond);
-                            if (isGem)
+                            lastMicRegProbeUtc = nowUtc;
+                            cachedMicInUse = MicInUseByAntigravity();
+                        }
+                        int voiceIntervalMs = (cachedMicInUse || probedVoice || probedDictation) ? 600 : 3000;
+                        if ((nowUtc - lastVoiceProbeUtc).TotalMilliseconds >= voiceIntervalMs)
+                        {
+                            lastVoiceProbeUtc = nowUtc;
+                            ProbeVoiceAndDictation(h, voiceOrDictationCond, cachedMicInUse);
+                        }
+
+                        if (isGem)
+                        {
+                            int gemIntervalMs = wasGeminiStreaming ? 450 : 900;
+                            if ((nowUtc - lastGeminiProbeUtc).TotalMilliseconds >= gemIntervalMs)
                             {
+                                lastGeminiProbeUtc = nowUtc;
                                 ProbeGeminiActivity(h);
-                                probedQuotaText = "";
-                                lock (chatLock) { probedChatCandidates = new string[0]; }
                             }
-                            else
+                            probedQuotaText = "";
+                            lock (chatLock) { probedChatCandidates = new string[0]; }
+                        }
+                        else
+                        {
+                            probedGeminiBusy = false;
+                            wasGeminiStreaming = false;
+                            string outerTitle = RawWindowTitle(h) ?? "";
+                            bool titleChanged = h != lastTitleProbeHwnd || !string.Equals(outerTitle, lastOuterWinTitle, StringComparison.Ordinal);
+                            if (titleChanged || (nowUtc - lastChatTitleProbeUtc).TotalMilliseconds >= 2000)
                             {
-                                probedGeminiBusy = false;
-                                wasGeminiStreaming = false;
+                                lastTitleProbeHwnd = h;
+                                lastOuterWinTitle = outerTitle;
+                                lastChatTitleProbeUtc = nowUtc;
+                                bool allowChromeQuota = titleChanged || (nowUtc - lastChromeQuotaProbeUtc).TotalMilliseconds >= 5000;
+                                if (allowChromeQuota) lastChromeQuotaProbeUtc = nowUtc;
                                 string quotaMsg;
-                                string[] chatCands = ProbeChatTitleCandidates(h, found, cachedInputEl, out quotaMsg);
+                                string[] chatCands = ProbeChatTitleCandidates(h, found, cachedInputEl, allowChromeQuota, out quotaMsg);
                                 lock (chatLock) { probedChatCandidates = chatCands; }
-                                probedQuotaText = quotaMsg ?? "";
+                                if (allowChromeQuota || !string.IsNullOrEmpty(quotaMsg))
+                                    probedQuotaText = quotaMsg ?? "";
                             }
                         }
+                        loopTick++;
                     }
                     else
                     {
                         cachedInputEl = null;
+                        cachedCardEl = null;
+                        cachedPaneRoot = null;
                         cachedInputHwnd = IntPtr.Zero;
+                        lastComposerWinRect = Rect.Empty;
+                        lastTitleProbeHwnd = IntPtr.Zero;
+                        lastOuterWinTitle = "";
                         probedVoice = false;
                         probedDictation = false;
                         probedAgentSpeaking = false;
@@ -744,7 +797,7 @@ namespace AgyPet
                         lock (chatLock) { probedChatCandidates = new string[0]; }
                     }
 
-                    if (TrackTaskbarItems && !startOrShellPopupOpen && (DateTime.UtcNow - lastTaskbarProbeUtc).TotalMilliseconds >= 450)
+                    if (TrackTaskbarItems && !startOrShellPopupOpen && (DateTime.UtcNow - lastTaskbarProbeUtc).TotalMilliseconds >= 1500)
                     {
                         lastTaskbarProbeUtc = DateTime.UtcNow;
                         TaskbarSpan[] spans = ScanTaskbarOccupiedSpansPx(taskbarItemCond);
@@ -755,14 +808,20 @@ namespace AgyPet
                 catch
                 {
                     cachedInputEl = null;
+                    cachedCardEl = null;
+                    cachedPaneRoot = null;
                 }
-                Thread.Sleep(probeActive ? 140 : (TrackTaskbarItems ? 240 : 600));
+                int sleepMs = probeActive
+                    ? (activeHighRate ? 140 : 250)
+                    : (TrackTaskbarItems ? 450 : 800);
+                Thread.Sleep(sleepMs);
             }
         }
 
         // Dedicated WASAPI polling loop isolated from UIA stalls/exceptions so continuous playback never drops headphones
         void AudioProbeLoop()
         {
+            DateTime lastFullSessionScanUtc = DateTime.MinValue;
             while (true)
             {
                 try
@@ -770,8 +829,10 @@ namespace AgyPet
                     if (TrackMusicAudio)
                     {
                         DateTime nowAudio = DateTime.UtcNow;
+                        bool forceSessionFallback = (nowAudio - lastFullSessionScanUtc).TotalMilliseconds >= 1500;
+                        if (forceSessionFallback) lastFullSessionScanUtc = nowAudio;
                         string track;
-                        float peak = AudioMeter.GetSystemAudioState(selfPid, targetPids, out track);
+                        float peak = AudioMeter.GetSystemAudioState(selfPid, targetPids, forceSessionFallback, out track);
                         probedMusicPlaying = UpdateMusicPlaybackState(
                             peak,
                             probedVoice,
@@ -795,13 +856,15 @@ namespace AgyPet
                         musicPlayingState = false;
                         probedMusicPlaying = false;
                         probedNowPlaying = "";
+                        AudioMeter.ResetCachedEnumerator();
                     }
                 }
                 catch
                 {
+                    AudioMeter.ResetCachedEnumerator();
                     // Transient COM/device glitches wait out the hold window instead of terminating the loop
                 }
-                Thread.Sleep(TrackMusicAudio ? 160 : 500);
+                Thread.Sleep(TrackMusicAudio ? 300 : 600);
             }
         }
 
@@ -874,12 +937,20 @@ namespace AgyPet
                     var root = AutomationElement.FromHandle(tray);
                     if (root != null)
                     {
-                        var els = root.FindAll(TreeScope.Descendants, itemCond);
+                        var cr = new CacheRequest();
+                        cr.Add(AutomationElement.IsOffscreenProperty);
+                        cr.Add(AutomationElement.BoundingRectangleProperty);
+                        cr.TreeScope = TreeScope.Element;
+                        AutomationElementCollection els;
+                        using (cr.Activate())
+                        {
+                            els = root.FindAll(TreeScope.Descendants, itemCond);
+                        }
                         for (int i = 0; i < els.Count; i++)
                         {
                             try
                             {
-                                var cur = els[i].Current;
+                                var cur = els[i].Cached;
                                 if (cur.IsOffscreen) continue;
                                 Rect r = cur.BoundingRectangle;
                                 if (r.IsEmpty || double.IsNaN(r.Left) || double.IsNaN(r.Right) ||
@@ -888,10 +959,10 @@ namespace AgyPet
                                 if (r.Bottom < trayRect.Top - 8 || r.Top > trayRect.Bottom + 8) continue;
                                 if (r.Right <= trayRect.Left || r.Left >= trayRect.Right) continue;
                                 double cl = Math.Max(trayRect.Left, r.Left);
-                                double cr = Math.Min(trayRect.Right, r.Right);
-                                double cw = cr - cl;
+                                double crx = Math.Min(trayRect.Right, r.Right);
+                                double cw = crx - cl;
                                 if (cw < 6 || cw > barW * 0.42) continue; // skip zero-width & full-bar wrapper panels
-                                list.Add(new TaskbarSpan(cl, cr));
+                                list.Add(new TaskbarSpan(cl, crx));
                             }
                             catch { }
                         }
@@ -933,7 +1004,7 @@ namespace AgyPet
             return list.ToArray();
         }
 
-        void ProbeVoiceAndDictation(IntPtr hwnd, System.Windows.Automation.Condition voiceCond, System.Windows.Automation.Condition dictationCond)
+        void ProbeVoiceAndDictation(IntPtr hwnd, System.Windows.Automation.Condition voiceOrDictationCond, bool micInUse)
         {
             bool voice = false, muted = false, dictation = false, agentSpeaking = false;
             try
@@ -941,20 +1012,33 @@ namespace AgyPet
                 var win = AutomationElement.FromHandle(hwnd);
                 if (win != null)
                 {
-                    var vEl = win.FindFirst(TreeScope.Descendants, voiceCond);
-                    if (vEl != null)
+                    var cr = new CacheRequest();
+                    cr.Add(AutomationElement.NameProperty);
+                    cr.TreeScope = TreeScope.Element;
+                    AutomationElement matchEl;
+                    using (cr.Activate())
                     {
-                        voice = true;
-                        muted = string.Equals(vEl.Current.Name, MicOffButton, StringComparison.OrdinalIgnoreCase);
+                        matchEl = win.FindFirst(TreeScope.Descendants, voiceOrDictationCond);
                     }
-                    else
+                    if (matchEl != null)
                     {
-                        var dEl = win.FindFirst(TreeScope.Descendants, dictationCond);
-                        if (dEl != null) dictation = true;
+                        string name = matchEl.Cached.Name ?? "";
+                        if (string.Equals(name, MicOnButton, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(name, MicOffButton, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(name, "End Voice mode", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(name, "End Live chat", StringComparison.OrdinalIgnoreCase))
+                        {
+                            voice = true;
+                            muted = string.Equals(name, MicOffButton, StringComparison.OrdinalIgnoreCase);
+                        }
+                        else
+                        {
+                            dictation = true;
+                        }
                     }
                 }
 
-                if (!voice && !dictation && MicInUseByAntigravity())
+                if (!voice && !dictation && micInUse)
                     dictation = true;
 
                 if (voice)
@@ -1010,7 +1094,7 @@ namespace AgyPet
 
         // Reads selected conversation items and top-of-pane header labels inside the active Antigravity window
         // so switching chats updates reactions per chat even when the outer window title stays generic.
-        static string[] ProbeChatTitleCandidates(IntPtr hwnd, Rect chatBox, AutomationElement inputEl, out string quotaBannerText)
+        string[] ProbeChatTitleCandidates(IntPtr hwnd, Rect chatBox, AutomationElement inputEl, bool allowChromeQuotaScan, out string quotaBannerText)
         {
             var found = new List<string>();
             quotaBannerText = "";
@@ -1024,14 +1108,33 @@ namespace AgyPet
 
                 if (!chatBox.IsEmpty)
                 {
-                    AutomationElement paneRoot = ResolveChatPaneRoot(inputEl, chatBox, winRect) ?? win;
+                    AutomationElement paneRoot = cachedPaneRoot;
                     Rect paneRect = winRect;
-                    try
+                    if (paneRoot != null)
                     {
-                        Rect pr = paneRoot.Current.BoundingRectangle;
-                        if (!pr.IsEmpty) paneRect = pr;
+                        try
+                        {
+                            Rect pr = paneRoot.Current.BoundingRectangle;
+                            if (pr.IsEmpty || pr.Bottom < chatBox.Top) paneRoot = null;
+                            else paneRect = pr;
+                        }
+                        catch { paneRoot = null; }
                     }
-                    catch { }
+                    if (paneRoot == null)
+                    {
+                        paneRoot = ResolveChatPaneRoot(inputEl, chatBox, winRect);
+                        cachedPaneRoot = paneRoot;
+                        if (paneRoot != null)
+                        {
+                            try
+                            {
+                                Rect pr = paneRoot.Current.BoundingRectangle;
+                                if (!pr.IsEmpty) paneRect = pr;
+                            }
+                            catch { }
+                        }
+                    }
+                    AutomationElement scanRoot = paneRoot ?? win;
 
                     var hdrCond = new OrCondition(
                         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text),
@@ -1039,7 +1142,16 @@ namespace AgyPet
                         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
                         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.StatusBar),
                         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink));
-                    var hdrEls = paneRoot.FindAll(TreeScope.Descendants, hdrCond);
+                    var hdrCache = new CacheRequest();
+                    hdrCache.Add(AutomationElement.IsOffscreenProperty);
+                    hdrCache.Add(AutomationElement.NameProperty);
+                    hdrCache.Add(AutomationElement.BoundingRectangleProperty);
+                    hdrCache.TreeScope = TreeScope.Element;
+                    AutomationElementCollection hdrEls;
+                    using (hdrCache.Activate())
+                    {
+                        hdrEls = scanRoot.FindAll(TreeScope.Descendants, hdrCond);
+                    }
                     double minLeft = Math.Max(winRect.Left, chatBox.Left - 80.0);
                     double maxRight = Math.Min(winRect.Right, chatBox.Right + 80.0);
                     double paneTop = Math.Max(winRect.Top + 24.0, paneRect.Top);
@@ -1050,7 +1162,7 @@ namespace AgyPet
                     {
                         try
                         {
-                            var cur = el.Current;
+                            var cur = el.Cached;
                             if (cur.IsOffscreen) continue;
                             string text = (cur.Name ?? "").Trim();
                             if (string.IsNullOrWhiteSpace(text)) continue;
@@ -1083,28 +1195,36 @@ namespace AgyPet
                     }
                 }
 
-                // Fallback window-wide quota scan strictly limited to bottom status bar (never chat history)
-                if (string.IsNullOrEmpty(quotaBannerText))
+                // Fallback window-wide quota scan strictly limited to bottom status bar (throttled to every 5s)
+                if (allowChromeQuotaScan && string.IsNullOrEmpty(quotaBannerText))
                 {
                     quotaBannerText = ProbeWindowChromeQuotaText(win, winRect);
                 }
 
-                var selCond = new PropertyCondition(AutomationElement.IsSelectionItemPatternAvailableProperty, true);
-                var selEls = win.FindAll(TreeScope.Descendants, selCond);
+                // Filter to ONLY selected items server-side in UIA (returns 1-3 items instead of 300+ unselected items!)
+                var selCond = new AndCondition(
+                    new PropertyCondition(AutomationElement.IsSelectionItemPatternAvailableProperty, true),
+                    new PropertyCondition(SelectionItemPattern.IsSelectedProperty, true));
+                var selCache = new CacheRequest();
+                selCache.Add(AutomationElement.IsOffscreenProperty);
+                selCache.Add(AutomationElement.NameProperty);
+                selCache.TreeScope = TreeScope.Element;
+                AutomationElementCollection selEls;
+                using (selCache.Activate())
+                {
+                    selEls = win.FindAll(TreeScope.Descendants, selCond);
+                }
                 int selVisited = 0;
                 foreach (AutomationElement el in selEls)
                 {
                     try
                     {
-                        if (el.Current.IsOffscreen) continue;
-                        if (selVisited++ > 300) break;
-                        object isSelObj = el.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty);
-                        if (isSelObj is bool && (bool)isSelObj)
-                        {
-                            string name = (el.Current.Name ?? "").Trim();
-                            if (!IsIgnoredChatLabel(name))
-                                AddUniqueCandidate(found, name);
-                        }
+                        var cur = el.Cached;
+                        if (cur.IsOffscreen) continue;
+                        if (selVisited++ > 40) break;
+                        string name = (cur.Name ?? "").Trim();
+                        if (!IsIgnoredChatLabel(name))
+                            AddUniqueCandidate(found, name);
                     }
                     catch { }
                 }
@@ -1136,25 +1256,43 @@ namespace AgyPet
             try
             {
                 var cond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.StatusBar);
-                var bars = win.FindAll(TreeScope.Descendants, cond);
+                var barCache = new CacheRequest();
+                barCache.Add(AutomationElement.IsOffscreenProperty);
+                barCache.Add(AutomationElement.BoundingRectangleProperty);
+                barCache.Add(AutomationElement.NameProperty);
+                barCache.TreeScope = TreeScope.Element;
+                AutomationElementCollection bars;
+                using (barCache.Activate())
+                {
+                    bars = win.FindAll(TreeScope.Descendants, cond);
+                }
                 int barVisited = 0;
                 foreach (AutomationElement bar in bars)
                 {
                     if (barVisited++ > 8) break;
                     try
                     {
-                        var curBar = bar.Current;
+                        var curBar = bar.Cached;
                         if (curBar.IsOffscreen || curBar.BoundingRectangle.Top < winRect.Bottom - 40.0) continue;
                         string match = TryMatchQuotaText((curBar.Name ?? "").Trim());
                         if (!string.IsNullOrEmpty(match)) return match;
-                        var items = bar.FindAll(TreeScope.Descendants, System.Windows.Automation.Condition.TrueCondition);
+                        var itemCache = new CacheRequest();
+                        itemCache.Add(AutomationElement.IsOffscreenProperty);
+                        itemCache.Add(AutomationElement.NameProperty);
+                        itemCache.Add(AutomationElement.HelpTextProperty);
+                        itemCache.TreeScope = TreeScope.Element;
+                        AutomationElementCollection items;
+                        using (itemCache.Activate())
+                        {
+                            items = bar.FindAll(TreeScope.Descendants, System.Windows.Automation.Condition.TrueCondition);
+                        }
                         int itemVisited = 0;
                         foreach (AutomationElement it in items)
                         {
                             if (itemVisited++ > 60) break;
                             try
                             {
-                                var cur = it.Current;
+                                var cur = it.Cached;
                                 if (cur.IsOffscreen) continue;
                                 match = TryMatchQuotaText((cur.Name ?? "").Trim());
                                 if (!string.IsNullOrEmpty(match)) return match;
@@ -1232,7 +1370,7 @@ namespace AgyPet
             }
         }
 
-        Rect FindComposerCardRect(IntPtr hwnd, System.Windows.Automation.Condition inputCond, bool isGemini = false)
+        Rect FindComposerCardRect(IntPtr hwnd, System.Windows.Automation.Condition inputCond, bool isGemini, DateTime nowUtc)
         {
             RECT wr;
             if (!GetWindowRect(hwnd, out wr)) return Rect.Empty;
@@ -1248,17 +1386,82 @@ namespace AgyPet
             }
 
             var winRect = new Rect(wr.Left, wr.Top, winW, winH);
+            bool hwndChanged = cachedInputHwnd != hwnd;
+            bool winChanged = lastComposerWinRect.IsEmpty ||
+                Math.Abs(winRect.Left - lastComposerWinRect.Left) > 1.0 ||
+                Math.Abs(winRect.Top - lastComposerWinRect.Top) > 1.0 ||
+                Math.Abs(winRect.Width - lastComposerWinRect.Width) > 1.0 ||
+                Math.Abs(winRect.Height - lastComposerWinRect.Height) > 1.0;
+            bool winResized = lastComposerWinRect.IsEmpty ||
+                Math.Abs(winRect.Width - lastComposerWinRect.Width) > 1.0 ||
+                Math.Abs(winRect.Height - lastComposerWinRect.Height) > 1.0;
+            if (winChanged)
+            {
+                lastComposerWinRect = winRect;
+                lastWinRectChangeUtc = nowUtc;
+            }
+            if (hwndChanged)
+            {
+                cachedInputEl = null;
+                cachedCardEl = null;
+                cachedPaneRoot = null;
+                cachedCardTopTrim = 0;
+                lastFastCardRect = Rect.Empty;
+            }
+
+            // Fast path: when cachedCardEl is valid and window wasn't resized, 1 single UIA BoundingRectangle read
+            // replaces 30-50 TreeWalker parent/child IPC calls!
+            if (!hwndChanged && !winResized && cachedCardEl != null && cachedInputEl != null &&
+                (nowUtc - lastCardResolveUtc).TotalSeconds < 4.0)
+            {
+                try
+                {
+                    Rect rawCard = cachedCardEl.Current.BoundingRectangle;
+                    if (!rawCard.IsEmpty && rawCard.Width >= 100 && rawCard.Height >= 20 &&
+                        rawCard.Left >= winRect.Left - 12 && rawCard.Right <= winRect.Right + 12 &&
+                        rawCard.Top >= winRect.Top && rawCard.Bottom <= winRect.Bottom + 12)
+                    {
+                        double trimmedTop = rawCard.Top + cachedCardTopTrim;
+                        double clampedLeft = Math.Max(winRect.Left + 8, rawCard.Left);
+                        double clampedTop = Math.Max(winRect.Top + 36, trimmedTop);
+                        lastFastCardRect = new Rect(
+                            clampedLeft,
+                            clampedTop,
+                            Math.Min(winRect.Right - 8 - clampedLeft, rawCard.Width),
+                            Math.Max(20, rawCard.Bottom - clampedTop));
+                        return lastFastCardRect;
+                    }
+                    cachedCardEl = null;
+                }
+                catch
+                {
+                    cachedCardEl = null;
+                    cachedInputEl = null;
+                    cachedPaneRoot = null;
+                }
+            }
 
             AutomationElement inputEl = null;
-            if (cachedInputEl != null && cachedInputHwnd == hwnd && (probeCycle++ % 10 != 0))
+            if (cachedInputEl != null && cachedInputHwnd == hwnd)
             {
                 try
                 {
                     var cur = cachedInputEl.Current;
                     if (!cur.IsOffscreen && cur.IsEnabled && !cur.BoundingRectangle.IsEmpty)
                         inputEl = cachedInputEl;
+                    else
+                    {
+                        cachedInputEl = null;
+                        cachedCardEl = null;
+                        cachedPaneRoot = null;
+                    }
                 }
-                catch { cachedInputEl = null; }
+                catch
+                {
+                    cachedInputEl = null;
+                    cachedCardEl = null;
+                    cachedPaneRoot = null;
+                }
             }
 
             if (inputEl == null)
@@ -1268,19 +1471,28 @@ namespace AgyPet
                 inputEl = FindChatInputElement(win, winRect, inputCond, isGemini);
                 cachedInputEl = inputEl;
                 cachedInputHwnd = hwnd;
+                cachedCardEl = null;
+                cachedPaneRoot = null;
             }
 
             if (inputEl == null) return Rect.Empty;
 
             Rect inputRect;
             try { inputRect = inputEl.Current.BoundingRectangle; }
-            catch { cachedInputEl = null; return Rect.Empty; }
+            catch { cachedInputEl = null; cachedCardEl = null; cachedPaneRoot = null; return Rect.Empty; }
             if (inputRect.IsEmpty) return Rect.Empty;
 
             if (isGemini && winH < 280)
                 return winRect;
 
-            return ResolveOuterComposerCard(inputEl, inputRect, winRect);
+            AutomationElement resolvedCard;
+            double topTrim;
+            Rect result = ResolveOuterComposerCard(inputEl, inputRect, winRect, out resolvedCard, out topTrim);
+            cachedCardEl = resolvedCard;
+            cachedCardTopTrim = topTrim;
+            lastCardResolveUtc = nowUtc;
+            lastFastCardRect = result;
+            return result;
         }
 
         static AutomationElement FindChatInputElement(AutomationElement win, Rect winRect, System.Windows.Automation.Condition inputCond, bool isGemini = false)
@@ -1289,12 +1501,23 @@ namespace AgyPet
             double fallbackScore = -1;
             bool isCompactMini = isGemini && winRect.Height < 280;
 
-            var els = win.FindAll(TreeScope.Descendants, inputCond);
+            var cr = new CacheRequest();
+            cr.Add(AutomationElement.IsOffscreenProperty);
+            cr.Add(AutomationElement.IsEnabledProperty);
+            cr.Add(AutomationElement.BoundingRectangleProperty);
+            cr.Add(AutomationElement.NameProperty);
+            cr.Add(AutomationElement.ControlTypeProperty);
+            cr.TreeScope = TreeScope.Element;
+            AutomationElementCollection els;
+            using (cr.Activate())
+            {
+                els = win.FindAll(TreeScope.Descendants, inputCond);
+            }
             foreach (AutomationElement el in els)
             {
                 try
                 {
-                    var cur = el.Current;
+                    var cur = el.Cached;
                     if (cur.IsOffscreen || !cur.IsEnabled) continue;
                     Rect r = cur.BoundingRectangle;
                     double minH = isCompactMini ? 14 : 18;
@@ -1338,13 +1561,23 @@ namespace AgyPet
                         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
                         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text),
                         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ProgressBar));
-                    var els = win.FindAll(TreeScope.Descendants, cond);
+                    var cr = new CacheRequest();
+                    cr.Add(AutomationElement.IsOffscreenProperty);
+                    cr.Add(AutomationElement.NameProperty);
+                    cr.Add(AutomationElement.HelpTextProperty);
+                    cr.Add(AutomationElement.ControlTypeProperty);
+                    cr.TreeScope = TreeScope.Element;
+                    AutomationElementCollection els;
+                    using (cr.Activate())
+                    {
+                        els = win.FindAll(TreeScope.Descendants, cond);
+                    }
                     int visited = 0;
                     foreach (AutomationElement el in els)
                     {
                         try
                         {
-                            var cur = el.Current;
+                            var cur = el.Cached;
                             if (cur.IsOffscreen) continue;
                             if (visited++ > 400) break;
                             string low = ((cur.Name ?? "") + " " + (cur.HelpText ?? "")).Trim().ToLowerInvariant();
@@ -1622,8 +1855,10 @@ namespace AgyPet
             return cardRect;
         }
 
-        static Rect ResolveOuterComposerCard(AutomationElement inputEl, Rect inputRect, Rect winRect)
+        static Rect ResolveOuterComposerCard(AutomationElement inputEl, Rect inputRect, Rect winRect, out AutomationElement resolvedCardEl, out double topTrimPx)
         {
+            resolvedCardEl = null;
+            topTrimPx = 0;
             var walker = TreeWalker.RawViewWalker;
             Rect card = Rect.Empty;
             AutomationElement cardEl = null;
@@ -1675,7 +1910,10 @@ namespace AgyPet
 
             if (!card.IsEmpty)
             {
+                double rawTop = card.Top;
                 card = TrimDirectProjectHeader(cardEl, card, inputRect);
+                resolvedCardEl = cardEl;
+                topTrimPx = Math.Max(0, card.Top - rawTop);
                 double clampedLeft = Math.Max(winRect.Left + 8, card.Left);
                 double clampedTop = Math.Max(winRect.Top + 36, card.Top);
                 return new Rect(
@@ -1971,30 +2209,83 @@ namespace AgyPet
                 catch { }
             }
 
-            public static float GetSystemOutputPeak()
+            [ThreadStatic] static IMMDeviceEnumerator cachedEnumerator;
+            static uint cachedTitlePid;
+            static string cachedTitleValue = "";
+            static DateTime cachedTitleAtUtc = DateTime.MinValue;
+
+            static IMMDeviceEnumerator GetOrCreateEnumerator()
             {
-                string unused;
-                return GetSystemAudioState(0, null, out unused);
+                if (cachedEnumerator != null) return cachedEnumerator;
+                Type t = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
+                if (t == null) return null;
+                cachedEnumerator = (IMMDeviceEnumerator)Activator.CreateInstance(t);
+                return cachedEnumerator;
             }
 
-            public static float GetSystemAudioState(uint selfPid, HashSet<uint> excludePids, out string nowPlaying)
+            public static void ResetCachedEnumerator()
             {
-                nowPlaying = "";
-                IMMDeviceEnumerator enumerator = null;
+                if (cachedEnumerator != null)
+                {
+                    ReleaseCom(cachedEnumerator);
+                    cachedEnumerator = null;
+                }
+            }
+
+            public static float GetSystemOutputPeak()
+            {
                 try
                 {
-                    Type t = Type.GetTypeFromCLSID(CLSID_MMDeviceEnumerator);
-                    if (t == null) return 0f;
-                    enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(t);
+                    var enumerator = GetOrCreateEnumerator();
+                    if (enumerator == null) return 0f;
+                    float peak = ReadEndpointPeakOnly(enumerator, 1);
+                    if (peak <= MascotCore.MusicActivePeakThreshold)
+                        peak = Math.Max(peak, ReadEndpointPeakOnly(enumerator, 0));
+                    return peak;
+                }
+                catch
+                {
+                    ResetCachedEnumerator();
+                    return 0f;
+                }
+            }
+
+            static float ReadEndpointPeakOnly(IMMDeviceEnumerator enumerator, int role)
+            {
+                IMMDevice dev = null;
+                object meterObj = null;
+                try
+                {
+                    if (enumerator.GetDefaultAudioEndpoint(0, role, out dev) != 0 || dev == null) return 0f;
+                    float peak = 0f;
+                    Guid iid = IID_IAudioMeterInformation;
+                    if (dev.Activate(ref iid, 1, IntPtr.Zero, out meterObj) == 0 && meterObj != null)
+                        ((IAudioMeterInformation)meterObj).GetPeakValue(out peak);
+                    return peak;
+                }
+                catch { return 0f; }
+                finally
+                {
+                    ReleaseCom(meterObj);
+                    ReleaseCom(dev);
+                }
+            }
+
+            public static float GetSystemAudioState(uint selfPid, HashSet<uint> excludePids, bool forceSessionScan, out string nowPlaying)
+            {
+                nowPlaying = "";
+                try
+                {
+                    IMMDeviceEnumerator enumerator = GetOrCreateEnumerator();
                     if (enumerator == null) return 0f;
 
                     // Probe eMultimedia (1) first, then eConsole (0) if needed for headsets configured as default communication/console output
                     string track;
-                    float peak = ProbeEndpointAudio(enumerator, 1, selfPid, excludePids, out track);
+                    float peak = ProbeEndpointAudio(enumerator, 1, selfPid, excludePids, forceSessionScan, out track);
                     if (peak <= MascotCore.MusicActivePeakThreshold)
                     {
                         string consoleTrack;
-                        float consolePeak = ProbeEndpointAudio(enumerator, 0, selfPid, excludePids, out consoleTrack);
+                        float consolePeak = ProbeEndpointAudio(enumerator, 0, selfPid, excludePids, forceSessionScan, out consoleTrack);
                         if (consolePeak > peak)
                         {
                             peak = consolePeak;
@@ -2006,11 +2297,14 @@ namespace AgyPet
                     nowPlaying = track ?? "";
                     return peak;
                 }
-                catch { return 0f; }
-                finally { ReleaseCom(enumerator); }
+                catch
+                {
+                    ResetCachedEnumerator();
+                    return 0f;
+                }
             }
 
-            static float ProbeEndpointAudio(IMMDeviceEnumerator enumerator, int role, uint selfPid, HashSet<uint> excludePids, out string nowPlaying)
+            static float ProbeEndpointAudio(IMMDeviceEnumerator enumerator, int role, uint selfPid, HashSet<uint> excludePids, bool forceSessionScan, out string nowPlaying)
             {
                 nowPlaying = "";
                 IMMDevice dev = null;
@@ -2023,6 +2317,11 @@ namespace AgyPet
                     Guid iid = IID_IAudioMeterInformation;
                     if (dev.Activate(ref iid, 1, IntPtr.Zero, out meterObj) == 0 && meterObj != null)
                         ((IAudioMeterInformation)meterObj).GetPeakValue(out endpointPeak);
+
+                    // Skip expensive IAudioSessionManager2 + Process enumeration when endpoint is completely silent,
+                    // except on periodic fallback ticks (1.5s) for virtual endpoints that report 0 endpoint peak.
+                    if (endpointPeak <= MascotCore.MusicActivePeakThreshold && !forceSessionScan)
+                        return endpointPeak;
 
                     float sessionPeak;
                     nowPlaying = InspectActiveSessions(dev, selfPid, excludePids, out sessionPeak);
@@ -2089,14 +2388,23 @@ namespace AgyPet
                     }
 
                     if (bestPid == 0) return "";
+                    DateTime nowUtc = DateTime.UtcNow;
+                    if (bestPid == cachedTitlePid && (nowUtc - cachedTitleAtUtc).TotalSeconds < 2.5 && !string.IsNullOrEmpty(cachedTitleValue))
+                        return cachedTitleValue;
                     try
                     {
                         using (var p = Process.GetProcessById((int)bestPid))
                         {
                             string title = MascotCore.CleanNowPlayingTitle(p.MainWindowTitle);
-                            if (!string.IsNullOrEmpty(title)) return title;
-                            string cleanDisp = MascotCore.CleanNowPlayingTitle(bestDisplay);
-                            return !string.IsNullOrEmpty(cleanDisp) ? cleanDisp : MascotCore.CleanNowPlayingTitle(p.ProcessName);
+                            if (string.IsNullOrEmpty(title))
+                            {
+                                string cleanDisp = MascotCore.CleanNowPlayingTitle(bestDisplay);
+                                title = !string.IsNullOrEmpty(cleanDisp) ? cleanDisp : MascotCore.CleanNowPlayingTitle(p.ProcessName);
+                            }
+                            cachedTitlePid = bestPid;
+                            cachedTitleValue = title ?? "";
+                            cachedTitleAtUtc = nowUtc;
+                            return cachedTitleValue;
                         }
                     }
                     catch { return MascotCore.CleanNowPlayingTitle(bestDisplay); }
