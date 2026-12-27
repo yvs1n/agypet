@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -17,6 +18,9 @@ namespace AgyPet
         public const string DarkSkin = MascotCore.DarkSkin;
         public const string LightSkin = MascotCore.LightSkin;
         public const string GeminiSkin = MascotCore.GeminiSkin;
+
+        static readonly object BrushCacheLock = new object();
+        static readonly Dictionary<uint, Brush> FrozenBrushCache = new Dictionary<uint, Brush>();
 
         // Shared neutral & eye brushes
         static readonly Brush EyeDark = Frozen(Color.FromRgb(0x0B, 0x12, 0x20));
@@ -84,6 +88,33 @@ namespace AgyPet
         Brush MonoCaseBrush { get { return IsLight ? LightCase : DarkCase; } }
         Brush MonoScreenBrush { get { return IsLight ? LightScreen : DarkScreen; } }
         bool IsMono { get { return IsDark || IsLight; } }
+
+        sealed class RectSlot
+        {
+            public readonly Rectangle Rect;
+            public Brush Fill;
+            public double X, Y, W, H, Opacity;
+
+            public RectSlot(Rectangle rect, Brush fill, double x, double y, double w, double h, double opacity)
+            {
+                Rect = rect;
+                Fill = fill;
+                X = x;
+                Y = y;
+                W = w;
+                H = h;
+                Opacity = opacity;
+            }
+        }
+
+        readonly List<RectSlot> behindSlots = new List<RectSlot>();
+        readonly List<RectSlot> gearSlots = new List<RectSlot>();
+        readonly List<RectSlot> airSlots = new List<RectSlot>();
+        int behindCursor, gearCursor, airCursor;
+        bool isStepping;
+        bool animationPaused;
+        int idleSubframeCounter;
+        double lastSpriteX = double.NaN, lastSpriteY = double.NaN;
 
         readonly double px;
         readonly Canvas behind = new Canvas();
@@ -167,16 +198,54 @@ namespace AgyPet
             timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(20) };
             timer.Tick += (s, e) => OnFrameTick();
             timer.Start();
-            Loaded += (s, e) => { Step(false, true); timer.Start(); };
+            Loaded += (s, e) => { Step(false, true); if (!animationPaused) timer.Start(); };
             Unloaded += (s, e) => timer.Stop();
             Step();
         }
 
+        public void SetAnimationPaused(bool paused)
+        {
+            if (animationPaused == paused) return;
+            animationPaused = paused;
+            if (paused)
+                timer.Stop();
+            else if (IsLoaded && !timer.IsEnabled)
+                timer.Start();
+        }
+
+        bool NeedsContinuousSubframe()
+        {
+            if (IsDancing || IsPressed || IsHurt || ShowIdleSnow || (showHeadphones && isPlayingMusic))
+                return true;
+            if (Math.Abs(lookTargetX - lookX) > 0.004 || Math.Abs(lookTargetY - lookY) > 0.004)
+                return true;
+
+            var mood = Mood;
+            if (mood == MascotMood.Sleeping)
+            {
+                // Smooth breathing sine wave runs at 25 FPS (half the redraws, visually identical)
+                return (idleSubframeCounter & 1) == 0;
+            }
+            if (mood == MascotMood.Idle)
+            {
+                if (tick < 35) return false;
+                int idlePhase = ((tick - 35) / 55) % 4;
+                int idleLocal = (tick - 35) % 55;
+                // Only phases with smooth continuous drift need 50 FPS subframes
+                return idlePhase == 1 || idlePhase == 2 || (idlePhase == 0 && idleLocal >= 36);
+            }
+            if (mood == MascotMood.QuotaExhausted || mood == MascotMood.LowUsage)
+                return (idleSubframeCounter & 1) == 0;
+            return true;
+        }
+
         void OnFrameTick()
         {
+            if (animationPaused || !IsVisible) return;
             const double dt = 0.020;
             animTimeSec += dt;
             animTickAccum += dt;
+            idleSubframeCounter++;
             bool advanceDiscrete = false;
             if (animTickAccum >= 0.079)
             {
@@ -184,6 +253,8 @@ namespace AgyPet
                 if (animTickAccum < 0) animTickAccum = 0;
                 advanceDiscrete = true;
             }
+            if (!advanceDiscrete && !NeedsContinuousSubframe())
+                return;
             Step(advanceDiscrete, true);
         }
 
@@ -381,13 +452,24 @@ namespace AgyPet
             recoilTransform.CenterY = 9.0 * px;
 
             behind.Children.Clear();
+            behindSlots.Clear();
             sprite.Children.Clear();
             archNormalLayer.Children.Clear();
             archDanceLeftLayer.Children.Clear();
             archDanceRightLayer.Children.Clear();
             archCompactLayer.Children.Clear();
             gear.Children.Clear();
+            gearSlots.Clear();
             air.Children.Clear();
+            airSlots.Clear();
+            lastSpriteX = double.NaN;
+            lastSpriteY = double.NaN;
+
+            archNormalLayer.IsHitTestVisible = false;
+            archDanceLeftLayer.IsHitTestVisible = false;
+            archDanceRightLayer.IsHitTestVisible = false;
+            archCompactLayer.IsHitTestVisible = false;
+            gear.IsHitTestVisible = false;
 
             RenderPixelMask(archNormalLayer, IsGemini ? MascotCore.GeminiSparkleMask : MascotCore.AgyArchMask, false);
             RenderPixelMask(archDanceLeftLayer, IsGemini ? MascotCore.GeminiDanceLeftMask : MascotCore.AgyDanceLeftMask, false);
@@ -464,12 +546,61 @@ namespace AgyPet
             return Color.FromRgb(r.R, r.G, r.B);
         }
 
+        void DotSlot(Canvas layer, List<RectSlot> slots, ref int cursor, Brush fill, double rx, double ry, double rw, double rh, double op)
+        {
+            int idx = cursor++;
+            if (idx < slots.Count && idx < layer.Children.Count && ReferenceEquals(layer.Children[idx], slots[idx].Rect))
+            {
+                RectSlot slot = slots[idx];
+                Rectangle r = slot.Rect;
+                if (!ReferenceEquals(slot.Fill, fill)) { r.Fill = fill; slot.Fill = fill; }
+                if (Math.Abs(slot.W - rw) > 1e-4) { r.Width = rw; slot.W = rw; }
+                if (Math.Abs(slot.H - rh) > 1e-4) { r.Height = rh; slot.H = rh; }
+                if (Math.Abs(slot.Opacity - op) > 1e-4) { r.Opacity = op; slot.Opacity = op; }
+                if (Math.Abs(slot.X - rx) > 1e-4) { SetLeft(r, rx); slot.X = rx; }
+                if (Math.Abs(slot.Y - ry) > 1e-4) { SetTop(r, ry); slot.Y = ry; }
+                return;
+            }
+
+            if (idx < slots.Count)
+            {
+                // Layer was modified externally; resync tail cleanly
+                slots.RemoveRange(idx, slots.Count - idx);
+                if (layer.Children.Count > idx)
+                    layer.Children.RemoveRange(idx, layer.Children.Count - idx);
+            }
+
+            var rect = new Rectangle { Fill = fill, Width = rw, Height = rh };
+            if (op < 0.999) rect.Opacity = op;
+            SetLeft(rect, rx);
+            SetTop(rect, ry);
+            layer.Children.Add(rect);
+            slots.Add(new RectSlot(rect, fill, rx, ry, rw, rh, op));
+        }
+
+        static void TrimLayer(Canvas layer, List<RectSlot> slots, int used)
+        {
+            if (slots.Count > used)
+                slots.RemoveRange(used, slots.Count - used);
+            if (layer.Children.Count > used)
+                layer.Children.RemoveRange(used, layer.Children.Count - used);
+        }
+
         void Dot(Canvas layer, Brush fill, double x, double y, double w = 1, double h = 1, double opacity = 1.0)
         {
-            var r = new Rectangle { Fill = fill, Width = w * px, Height = h * px };
-            if (opacity < 0.999) r.Opacity = opacity;
-            SetLeft(r, x * px);
-            SetTop(r, y * px);
+            double rx = x * px, ry = y * px, rw = w * px, rh = h * px;
+            double op = opacity < 0.999 ? opacity : 1.0;
+            if (isStepping)
+            {
+                if (ReferenceEquals(layer, gear)) { DotSlot(gear, gearSlots, ref gearCursor, fill, rx, ry, rw, rh, op); return; }
+                if (ReferenceEquals(layer, air)) { DotSlot(air, airSlots, ref airCursor, fill, rx, ry, rw, rh, op); return; }
+                if (ReferenceEquals(layer, behind)) { DotSlot(behind, behindSlots, ref behindCursor, fill, rx, ry, rw, rh, op); return; }
+            }
+
+            var r = new Rectangle { Fill = fill, Width = rw, Height = rh };
+            if (op < 0.999) r.Opacity = op;
+            SetLeft(r, rx);
+            SetTop(r, ry);
             layer.Children.Add(r);
         }
 
@@ -483,9 +614,25 @@ namespace AgyPet
         void Step(bool advanceTick = true, bool continuous = false)
         {
             if (advanceTick) tick++;
-            behind.Children.Clear();
-            gear.Children.Clear();
-            air.Children.Clear();
+            behindCursor = 0;
+            gearCursor = 0;
+            airCursor = 0;
+            isStepping = true;
+            try
+            {
+                StepCore(advanceTick, continuous);
+            }
+            finally
+            {
+                isStepping = false;
+                TrimLayer(behind, behindSlots, behindCursor);
+                TrimLayer(gear, gearSlots, gearCursor);
+                TrimLayer(air, airSlots, airCursor);
+            }
+        }
+
+        void StepCore(bool advanceTick, bool continuous)
+        {
             var mood = Mood;
             if (mood != MascotMood.Idle)
                 danceTicks = 0;
@@ -513,7 +660,11 @@ namespace AgyPet
             bool wiggles = mood == MascotMood.Alert || mood == MascotMood.Question || mood == MascotMood.Error;
 
             double y = baseBob;
-            SetTop(sprite, y);
+            if (double.IsNaN(lastSpriteY) || Math.Abs(lastSpriteY - y) > 1e-4)
+            {
+                lastSpriteY = y;
+                SetTop(sprite, y);
+            }
 
             bool typing = mood == MascotMood.Working && tick % 90 < 72;
             double danceShift = dancing ? (continuous ? -Math.Sin(tSec * 5.25) * 0.22 * px : (hopStep == 0 ? -0.18 * px : hopStep == 2 ? 0.18 * px : 0)) : 0;
@@ -521,7 +672,11 @@ namespace AgyPet
             double x = hurt && hurtTicks >= 5 ? ((hurtTicks % 2 == 0 ? -0.26 : 0.26) * px)
                 : mood == MascotMood.Error ? errorShake
                 : (wiggles && tick % 12 < 4 ? (continuous ? Math.Sin(tSec * 32.0) * 0.32 * px : (tick % 2 == 0 ? -px * 0.4 : px * 0.4)) : danceShift);
-            SetLeft(sprite, x);
+            if (double.IsNaN(lastSpriteX) || Math.Abs(lastSpriteX - x) > 1e-4)
+            {
+                lastSpriteX = x;
+                SetLeft(sprite, x);
+            }
 
             // Smooth multi-frame elastic squish & rebound on tap/poke, gentle breathing, calm slump on QuotaExhausted,
             // multiplied cleanly by any active placement transition scale (e.g. Hop crouch-charge / land).
@@ -1734,9 +1889,17 @@ namespace AgyPet
 
         static Brush Frozen(Color c)
         {
-            var b = new SolidColorBrush(c);
-            b.Freeze();
-            return b;
+            uint key = ((uint)c.A << 24) | ((uint)c.R << 16) | ((uint)c.G << 8) | c.B;
+            lock (BrushCacheLock)
+            {
+                Brush cached;
+                if (FrozenBrushCache.TryGetValue(key, out cached))
+                    return cached;
+                var b = new SolidColorBrush(c);
+                b.Freeze();
+                FrozenBrushCache[key] = b;
+                return b;
+            }
         }
     }
 }

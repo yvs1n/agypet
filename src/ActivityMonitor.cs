@@ -97,7 +97,30 @@ namespace AgyPet
         string lastAccountSignature = "";
         DateTime accountSwitchedUtc = DateTime.MinValue;
         DateTime lastAccountProbeUtc = DateTime.MinValue;
+        string lastAccountFilesStamp = "";
         int accountSwitchedEpoch;
+
+        sealed class CachedTranscriptEntry
+        {
+            public long TranscriptTicks, TranscriptLen;
+            public long TaskTicks, TaskLen;
+            public TranscriptInfo Info;
+        }
+
+        sealed class CachedDbEntry
+        {
+            public long DbTicks, DbLen;
+            public long WalTicks, WalLen;
+            public DateTime LoadedUtc;
+            public List<SessionRow> Rows;
+        }
+
+        readonly Dictionary<string, CachedTranscriptEntry> transcriptCache = new Dictionary<string, CachedTranscriptEntry>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, CachedDbEntry> dbCache = new Dictionary<string, CachedDbEntry>(StringComparer.OrdinalIgnoreCase);
+        HashSet<string> cachedAliveProcNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        DateTime lastProcSnapUtc = DateTime.MinValue;
+        string lastEmittedSignature = "";
+        DateTime lastEmittedUtc = DateTime.MinValue;
 
         public int AccountSwitchedEpoch { get { return Volatile.Read(ref accountSwitchedEpoch); } }
         public ActivitySnapshot Latest { get { return latest; } }
@@ -269,25 +292,37 @@ namespace AgyPet
             {
                 try
                 {
-                    PollOnce();
-                    var handler = Updated;
-                    if (handler != null) handler();
+                    bool changed = PollOnce();
+                    DateTime nowUtc = DateTime.UtcNow;
+                    if (changed || (nowUtc - lastEmittedUtc).TotalSeconds >= 5.0)
+                    {
+                        lastEmittedUtc = nowUtc;
+                        var handler = Updated;
+                        if (handler != null) handler();
+                    }
                 }
                 catch { }
-                // Wait up to 400ms, or wake immediately when Antigravity writes a transcript/DB update
-                if (wakeEvent.WaitOne(400))
-                    Thread.Sleep(20);
+                // Wait up to 450ms while busy or 1000ms while idle, waking immediately on FileSystemWatcher events (debounced 150ms)
+                var curBusy = activeSessions;
+                int waitMs = (curBusy != null && curBusy.Count > 0) ? 450 : 1000;
+                if (wakeEvent.WaitOne(waitMs))
+                {
+                    Thread.Sleep(150);
+                    wakeEvent.Reset();
+                }
             }
         }
 
-        void PollOnce()
+        bool PollOnce()
         {
             RefreshAccountState();
+            RefreshAliveProcessCache();
             var allRows = new List<SessionRow>();
             var busyRows = new List<SessionRow>();
             var bgRows = new List<SessionRow>();
             SessionRow bestRecent = null;
             var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var pollSnapCache = new Dictionary<string, ActivitySnapshot>(StringComparer.OrdinalIgnoreCase);
             DateTime now = DateTime.Now;
             DateTime nudgeAt = new DateTime(Interlocked.Read(ref lastNudgeTicks));
 
@@ -295,7 +330,7 @@ namespace AgyPet
             {
                 if (!File.Exists(src.DbPath)) continue;
                 bool hostRunning = AnyProcessAlive(src.ProcessNames);
-                var rows = QueryRecentSessions(src.Name, src.DbPath, src.BrainRoot);
+                var rows = QueryRecentSessionsCached(src.Name, src.DbPath, src.BrainRoot);
                 foreach (var r in rows)
                 {
                     if (seenIds.Contains(r.Id)) continue;
@@ -343,7 +378,7 @@ namespace AgyPet
             if (busyRows.Count > 0)
             {
                 foreach (var r in busyRows)
-                    builtBusy.Add(BuildSnapshotForRow(r, now, false, nudgeAt));
+                    builtBusy.Add(GetOrBuildSnapshot(pollSnapCache, r, now, false, nudgeAt));
                 lastActiveAt = now;
             }
             else if (expiredDone.Count > 0 || doneUntilById.Count > 0)
@@ -360,11 +395,11 @@ namespace AgyPet
             }
             else if (bgRows.Count > 0)
             {
-                latest = BuildSnapshotForRow(bgRows[0], now, false, nudgeAt);
+                latest = GetOrBuildSnapshot(pollSnapCache, bgRows[0], now, false, nudgeAt);
             }
             else if (bestRecent != null)
             {
-                latest = BuildSnapshotForRow(bestRecent, now, IsSessionDone(bestRecent.Id, now), nudgeAt);
+                latest = GetOrBuildSnapshot(pollSnapCache, bestRecent, now, IsSessionDone(bestRecent.Id, now), nudgeAt);
             }
             else
             {
@@ -409,7 +444,7 @@ namespace AgyPet
             if (matched != null)
             {
                 bool showDone = !matched.IsBusy && !matched.HasBackgroundTask && IsSessionDone(matched.Id, now);
-                focusedSession = BuildSnapshotForRow(matched, now, showDone, nudgeAt);
+                focusedSession = GetOrBuildSnapshot(pollSnapCache, matched, now, showDone, nudgeAt);
             }
             else if (IsExplicitNewChat(wantCandidates))
             {
@@ -448,8 +483,51 @@ namespace AgyPet
             }
             else
             {
-                focusedSession = appOnly ? PickLatestNonCliSnapshot(allRows, bgRows, now, nudgeAt) ?? latest : latest;
+                focusedSession = appOnly ? PickLatestNonCliSnapshot(pollSnapCache, allRows, bgRows, now, nudgeAt) ?? latest : latest;
             }
+
+            string sig = ComputePollSignature(latest, focusedSession, builtBusy, Volatile.Read(ref accountSwitchedEpoch));
+            if (string.Equals(sig, lastEmittedSignature, StringComparison.Ordinal))
+                return false;
+            lastEmittedSignature = sig;
+            return true;
+        }
+
+        ActivitySnapshot GetOrBuildSnapshot(Dictionary<string, ActivitySnapshot> cache, SessionRow r, DateTime now, bool celebrateDone, DateTime nudgeAt)
+        {
+            string key = r.Id + (celebrateDone ? "|1" : "|0");
+            ActivitySnapshot cached;
+            if (cache.TryGetValue(key, out cached))
+                return cached;
+            ActivitySnapshot built = BuildSnapshotForRow(r, now, celebrateDone, nudgeAt);
+            cache[key] = built;
+            return built;
+        }
+
+        static string ComputePollSignature(ActivitySnapshot lat, ActivitySnapshot foc, List<ActivitySnapshot> busy, int acctEpoch)
+        {
+            var sb = new StringBuilder(256);
+            sb.Append(acctEpoch).Append('|').Append(busy != null ? busy.Count : 0);
+            AppendSigPart(sb, lat);
+            AppendSigPart(sb, foc);
+            if (busy != null)
+            {
+                for (int i = 0; i < busy.Count; i++)
+                    AppendSigPart(sb, busy[i]);
+            }
+            return sb.ToString();
+        }
+
+        static void AppendSigPart(StringBuilder sb, ActivitySnapshot s)
+        {
+            if (s == null) { sb.Append(";null"); return; }
+            sb.Append(';').Append(s.SessionId).Append('|').Append((int)s.Mood).Append('|')
+              .Append(s.SessionTitle).Append('|').Append(s.ActionLabel).Append('|')
+              .Append(s.FocusDetail).Append('|').Append(s.PercentDone).Append('|')
+              .Append(s.StepsDone).Append('/').Append(s.StepsTotal).Append('|')
+              .Append(s.IsBusy ? 1 : 0).Append(s.IsLowQuota ? 1 : 0).Append(s.IsQuotaExhausted ? 1 : 0)
+              .Append((int)s.LimitScope).Append('|').Append(s.QuotaResetText).Append('|')
+              .Append(s.LastCompletedStepTitle);
         }
 
         bool IsSessionDone(string sessionId, DateTime now)
@@ -458,7 +536,7 @@ namespace AgyPet
             return !string.IsNullOrEmpty(sessionId) && doneUntilById.TryGetValue(sessionId, out until) && now < until;
         }
 
-        ActivitySnapshot PickLatestNonCliSnapshot(List<SessionRow> allRows, List<SessionRow> bgRows, DateTime now, DateTime nudgeAt)
+        ActivitySnapshot PickLatestNonCliSnapshot(Dictionary<string, ActivitySnapshot> snapCache, List<SessionRow> allRows, List<SessionRow> bgRows, DateTime now, DateTime nudgeAt)
         {
             SessionRow appBusy = null, appBg = null, appRecent = null;
             foreach (var r in allRows)
@@ -468,9 +546,9 @@ namespace AgyPet
                 else if (r.HasBackgroundTask && (appBg == null || r.Updated > appBg.Updated)) appBg = r;
                 if (appRecent == null || r.Updated > appRecent.Updated) appRecent = r;
             }
-            if (appBusy != null) return BuildSnapshotForRow(appBusy, now, false, nudgeAt);
-            if (appBg != null) return BuildSnapshotForRow(appBg, now, false, nudgeAt);
-            if (appRecent != null) return BuildSnapshotForRow(appRecent, now, IsSessionDone(appRecent.Id, now), nudgeAt);
+            if (appBusy != null) return GetOrBuildSnapshot(snapCache, appBusy, now, false, nudgeAt);
+            if (appBg != null) return GetOrBuildSnapshot(snapCache, appBg, now, false, nudgeAt);
+            if (appRecent != null) return GetOrBuildSnapshot(snapCache, appRecent, now, IsSessionDone(appRecent.Id, now), nudgeAt);
             return null;
         }
 
@@ -607,16 +685,13 @@ namespace AgyPet
 
         ActivitySnapshot BuildSnapshotForRow(SessionRow r, DateTime now, bool celebrateDone, DateTime nudgeAt)
         {
-            TranscriptInfo info = InspectSessionFiles(r.BrainRoot, r.Id);
+            TranscriptInfo info = InspectSessionFilesCached(r.BrainRoot, r.Id);
             bool stalePreSwitch = accountSwitchedUtc > DateTime.MinValue && r.Updated != DateTime.MinValue &&
                                   r.Updated.ToUniversalTime() <= accountSwitchedUtc;
-            if (stalePreSwitch)
-            {
-                info.IsLowQuota = false;
-                info.IsQuotaExhausted = false;
-                info.LimitScope = QuotaLimitScope.None;
-                info.QuotaResetText = "";
-            }
+            bool isQuotaEx = !stalePreSwitch && info.IsQuotaExhausted;
+            bool isLowQ = !stalePreSwitch && !isQuotaEx && info.IsLowQuota;
+            QuotaLimitScope limitScope = stalePreSwitch ? QuotaLimitScope.None : info.LimitScope;
+            string quotaReset = stalePreSwitch ? "" : info.QuotaResetText;
             var snap = new ActivitySnapshot
             {
                 SessionId = r.Id,
@@ -625,11 +700,11 @@ namespace AgyPet
                 IsBusy = r.IsBusy,
                 HasBackgroundTask = r.HasBackgroundTask,
                 HasError = stalePreSwitch ? false : info.HasError,
-                IsQuotaExhausted = info.IsQuotaExhausted,
-                IsLowQuota = info.IsQuotaExhausted ? false : info.IsLowQuota,
-                LimitScope = info.LimitScope,
+                IsQuotaExhausted = isQuotaEx,
+                IsLowQuota = isLowQ,
+                LimitScope = limitScope,
                 LastModelName = MascotCore.FormatModelDisplayName(info.LastModelId),
-                QuotaResetText = info.QuotaResetText,
+                QuotaResetText = quotaReset,
                 UpdatedAt = r.Updated,
                 FocusDetail = info.FocusDetail,
                 HasProgress = info.HasProgress,
@@ -757,20 +832,56 @@ namespace AgyPet
             return snap;
         }
 
-        static bool AnyProcessAlive(string[] names)
+        void RefreshAliveProcessCache()
         {
-            foreach (string name in names)
+            DateTime nowUtc = DateTime.UtcNow;
+            if ((nowUtc - lastProcSnapUtc).TotalSeconds < 2.5) return;
+            lastProcSnapUtc = nowUtc;
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+#if !NET8_0_OR_GREATER
+            IntPtr snap = ProcNative.CreateToolhelp32Snapshot(ProcNative.TH32CS_SNAPPROCESS, 0);
+            if (snap != IntPtr.Zero && snap != ProcNative.INVALID_HANDLE_VALUE)
             {
                 try
                 {
-                    var procs = Process.GetProcessesByName(name);
-                    if (procs != null && procs.Length > 0)
+                    var pe = new ProcNative.PROCESSENTRY32 { dwSize = (uint)Marshal.SizeOf(typeof(ProcNative.PROCESSENTRY32)) };
+                    if (ProcNative.Process32First(snap, ref pe))
                     {
-                        foreach (var p in procs) p.Dispose();
-                        return true;
+                        do
+                        {
+                            string exe = pe.szExeFile ?? "";
+                            if (exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                                exe = exe.Substring(0, exe.Length - 4);
+                            if (exe.Length > 0) names.Add(exe);
+                        }
+                        while (ProcNative.Process32Next(snap, ref pe));
                     }
                 }
-                catch { }
+                finally { ProcNative.CloseHandle(snap); }
+                cachedAliveProcNames = names;
+                return;
+            }
+#endif
+            try
+            {
+                var all = Process.GetProcesses();
+                for (int i = 0; i < all.Length; i++)
+                {
+                    try { names.Add(all[i].ProcessName); }
+                    catch { }
+                    finally { all[i].Dispose(); }
+                }
+                cachedAliveProcNames = names;
+            }
+            catch { }
+        }
+
+        bool AnyProcessAlive(string[] names)
+        {
+            var alive = cachedAliveProcNames;
+            for (int i = 0; i < names.Length; i++)
+            {
+                if (alive.Contains(names[i])) return true;
             }
             return false;
         }
@@ -792,6 +903,55 @@ namespace AgyPet
             if (newest > DateTime.MinValue && (now - newest) > StaleBusyCutoff)
                 return false;
             return true;
+        }
+
+        static void ReadFileStamp(string path, out long ticks, out long length)
+        {
+            ticks = 0;
+            length = -1;
+            try
+            {
+                var fi = new FileInfo(path);
+                if (fi.Exists)
+                {
+                    ticks = fi.LastWriteTimeUtc.Ticks;
+                    length = fi.Length;
+                }
+            }
+            catch { }
+        }
+
+        internal TranscriptInfo InspectSessionFilesCached(string brainRoot, string sessionId)
+        {
+            string brainDir = Path.Combine(brainRoot, sessionId);
+            string transcriptPath = Path.Combine(brainDir, ".system_generated", "logs", "transcript.jsonl");
+            string taskPath = Path.Combine(brainDir, "task.md");
+
+            long tTicks, tLen, mTicks, mLen;
+            ReadFileStamp(transcriptPath, out tTicks, out tLen);
+            ReadFileStamp(taskPath, out mTicks, out mLen);
+
+            string cacheKey = brainRoot + "|" + sessionId;
+            CachedTranscriptEntry cached;
+            if (transcriptCache.TryGetValue(cacheKey, out cached) &&
+                cached.TranscriptTicks == tTicks && cached.TranscriptLen == tLen &&
+                cached.TaskTicks == mTicks && cached.TaskLen == mLen)
+            {
+                return cached.Info;
+            }
+
+            TranscriptInfo parsed = InspectSessionFiles(brainRoot, sessionId);
+            if (transcriptCache.Count > 64)
+                transcriptCache.Clear();
+            transcriptCache[cacheKey] = new CachedTranscriptEntry
+            {
+                TranscriptTicks = tTicks,
+                TranscriptLen = tLen,
+                TaskTicks = mTicks,
+                TaskLen = mLen,
+                Info = parsed
+            };
+            return parsed;
         }
 
         static TranscriptInfo InspectSessionFiles(string brainRoot, string sessionId)
@@ -1212,11 +1372,16 @@ namespace AgyPet
         void RefreshAccountState()
         {
             DateTime nowUtc = DateTime.UtcNow;
-            if ((nowUtc - lastAccountProbeUtc).TotalSeconds < 2.0) return;
+            if ((nowUtc - lastAccountProbeUtc).TotalSeconds < 10.0) return;
             lastAccountProbeUtc = nowUtc;
 
             try
             {
+                string stamp = ComputeAccountFilesStamp();
+                if (!string.IsNullOrEmpty(lastAccountSignature) && string.Equals(stamp, lastAccountFilesStamp, StringComparison.Ordinal))
+                    return;
+                lastAccountFilesStamp = stamp;
+
                 string sig = ComputeActiveAccountSignature();
                 if (string.IsNullOrEmpty(sig)) return;
 
@@ -1261,6 +1426,22 @@ namespace AgyPet
                 File.WriteAllText(statePath, sig + "|" + switchedUtc.Ticks);
             }
             catch { }
+        }
+
+        static string ComputeAccountFilesStamp()
+        {
+            var sb = new StringBuilder(128);
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string[] folders = { "Antigravity", "Antigravity IDE" };
+            for (int i = 0; i < folders.Length; i++)
+            {
+                string baseDir = Path.Combine(appData, folders[i]);
+                long t1, l1, t2, l2;
+                ReadFileStamp(Path.Combine(baseDir, "app_storage.json"), out t1, out l1);
+                ReadFileStamp(Path.Combine(baseDir, "credential-user-scope"), out t2, out l2);
+                sb.Append(t1).Append(':').Append(l1).Append('|').Append(t2).Append(':').Append(l2).Append(';');
+            }
+            return sb.ToString();
         }
 
         internal static string ComputeActiveAccountSignature()
@@ -1415,6 +1596,35 @@ namespace AgyPet
             "SELECT conversation_id, title, status, not_fully_idle, last_modified_time " +
             "FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 40;";
 
+        List<SessionRow> QueryRecentSessionsCached(string source, string dbPath, string brainRoot)
+        {
+            long dbTicks, dbLen, walTicks, walLen;
+            ReadFileStamp(dbPath, out dbTicks, out dbLen);
+            ReadFileStamp(dbPath + "-wal", out walTicks, out walLen);
+            DateTime nowUtc = DateTime.UtcNow;
+
+            CachedDbEntry cached;
+            if (dbCache.TryGetValue(dbPath, out cached) &&
+                cached.DbTicks == dbTicks && cached.DbLen == dbLen &&
+                cached.WalTicks == walTicks && cached.WalLen == walLen &&
+                (nowUtc - cached.LoadedUtc).TotalSeconds < 5.0)
+            {
+                return cached.Rows;
+            }
+
+            var fresh = QueryRecentSessions(source, dbPath, brainRoot);
+            dbCache[dbPath] = new CachedDbEntry
+            {
+                DbTicks = dbTicks,
+                DbLen = dbLen,
+                WalTicks = walTicks,
+                WalLen = walLen,
+                LoadedUtc = nowUtc,
+                Rows = fresh
+            };
+            return fresh;
+        }
+
         static List<SessionRow> QueryRecentSessions(string source, string dbPath, string brainRoot)
         {
             var list = new List<SessionRow>();
@@ -1525,6 +1735,33 @@ namespace AgyPet
         }
 
 #if !NET8_0_OR_GREATER
+        static class ProcNative
+        {
+            public const uint TH32CS_SNAPPROCESS = 0x00000002;
+            public static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+            public struct PROCESSENTRY32
+            {
+                public uint dwSize, cntUsage, th32ProcessID;
+                public IntPtr th32DefaultHeapID;
+                public uint th32ModuleID, cntThreads, th32ParentProcessID;
+                public int pcPriClassBase;
+                public uint dwFlags;
+                [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+                public string szExeFile;
+            }
+
+            [DllImport("kernel32.dll", SetLastError = true)]
+            public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+            [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
+            public static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+            [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
+            public static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+            [DllImport("kernel32.dll", SetLastError = true)]
+            public static extern bool CloseHandle(IntPtr hObject);
+        }
+
         static class SqliteNative
         {
             [DllImport("winsqlite3.dll", EntryPoint = "sqlite3_open_v2", CallingConvention = CallingConvention.Cdecl)]

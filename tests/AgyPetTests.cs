@@ -1172,6 +1172,53 @@ namespace AgyPet.Tests
                 AssertEq(MascotMood.Working, ActivityMonitor.MoodForTool("replace_file_content"));
             });
 
+            Run("In-place Rectangle slot reuse and transcript cache avoid redundant allocations across ticks", () =>
+            {
+                var m = new Mascot(4.2, Mascot.ClassicSkin) { Mood = MascotMood.Reading };
+                m.Snap(10);
+                AssertTrue(m.GearLayer.Children.Count >= 18, "Reading mood populates GearLayer");
+                var firstRect = m.GearLayer.Children[0];
+                int readingCount = m.GearLayer.Children.Count;
+
+                // Advancing tick reuses the exact same Rectangle instance instead of clearing/reallocating
+                m.Snap(11);
+                AssertTrue(ReferenceEquals(firstRect, m.GearLayer.Children[0]), "Step reuses GearLayer Rectangle slots in place");
+
+                // Switching to a sparser mood trims excess slots cleanly while preserving slot 0 reuse
+                m.Mood = MascotMood.Idle;
+                m.Snap(5);
+                AssertEq(4, m.GearLayer.Children.Count);
+                AssertTrue(m.GearLayer.Children.Count < readingCount, "Switching to Idle trims unused slots");
+                AssertTrue(ReferenceEquals(firstRect, m.GearLayer.Children[0]), "Slot 0 stays reused across mood transition");
+
+                m.SetAnimationPaused(true);
+                m.SetAnimationPaused(false);
+
+                // Transcript cache hits on unchanged file and invalidates immediately when transcript changes
+                string tmpRoot = Path.Combine(Path.GetTempPath(), "agypet_cache_test_" + Guid.NewGuid().ToString("N"));
+                string logDir = Path.Combine(tmpRoot, "sess1", ".system_generated", "logs");
+                Directory.CreateDirectory(logDir);
+                string logPath = Path.Combine(logDir, "transcript.jsonl");
+                try
+                {
+                    File.WriteAllText(logPath, "{\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"read_file\",\"args\":{\"Path\":\"a.cs\"}}]}\n");
+                    var mon = new ActivityMonitor();
+                    var first = mon.InspectSessionFilesCached(tmpRoot, "sess1");
+                    var second = mon.InspectSessionFilesCached(tmpRoot, "sess1");
+                    AssertTrue(ReferenceEquals(first, second), "Unchanged transcript must return cached TranscriptInfo");
+                    AssertEq(MascotMood.Reading, first.Mood);
+
+                    File.AppendAllText(logPath, "{\"type\":\"PLANNER_RESPONSE\",\"tool_calls\":[{\"name\":\"run_command\",\"args\":{\"toolSummary\":\"Build\"}}]}\n");
+                    var third = mon.InspectSessionFilesCached(tmpRoot, "sess1");
+                    AssertTrue(!ReferenceEquals(second, third), "Appended transcript must invalidate cache");
+                    AssertEq(MascotMood.Terminal, third.Mood);
+                }
+                finally
+                {
+                    try { Directory.Delete(tmpRoot, true); } catch { }
+                }
+            });
+
             Console.WriteLine("Tests complete: " + passed + " passed, " + failed + " failed.");
             return failed == 0 ? 0 : 1;
         }
