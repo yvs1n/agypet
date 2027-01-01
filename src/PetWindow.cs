@@ -55,6 +55,35 @@ namespace AgyPet
         string lastMilestoneSignature = "";
         int lastAccountSwitchedEpoch;
 
+        readonly LyricsService lyricsService = new LyricsService();
+        readonly Window lyricWindow;
+        readonly Grid lyricShell = new Grid { IsHitTestVisible = false };
+        readonly Border lyricCard;
+        readonly Border lyricTailHost = new Border { IsHitTestVisible = false };
+        readonly Path lyricTailFill = new Path { IsHitTestVisible = false };
+        readonly Path lyricTailStroke = new Path { IsHitTestVisible = false };
+        readonly Path lyricDropBurstBg = new Path { IsHitTestVisible = false };
+        readonly Path lyricDropBurst = new Path { IsHitTestVisible = false };
+        readonly TextBlock lyricText = new TextBlock();
+        readonly ScaleTransform lyricScale = new ScaleTransform(1.0, 1.0);
+        readonly RotateTransform lyricTilt = new RotateTransform(0.0);
+        readonly TranslateTransform lyricSlide = new TranslateTransform(0.0, 0.0);
+        static readonly FontFamily DevanagariFont = new FontFamily("Nirmala UI");
+        static readonly Brush MangaWhite = FrozenRgb(0xFF, 0xFF, 0xFF);
+        static readonly Brush MangaInk = FrozenRgb(0x0D, 0x0F, 0x14);
+        bool isLyricOpen;
+        bool lyricPlacedRight = true;
+        bool lastLyricTailRight = true;
+        bool lastLyricWasDrop;
+        bool lyricNeedsMeasure = true;
+        double lastLyricMeasuredW = 90.0;
+        double lastLyricMeasuredH = 52.0;
+        DateTime liveDropAnimStartUtc = DateTime.MinValue;
+        int lastLyricCueIndex = -1;
+        string lastLyricTrackKey = "";
+        string lastLyricDisplayText = "";
+        string lastLyricStyleKey = "";
+
         public event Action LanguageChanged;
 
         // Skin-aware mini-website UI theme tokens using bundled Plus Jakarta Sans typography
@@ -386,6 +415,115 @@ namespace AgyPet
             bubbleHideTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5.5) };
             bubbleHideTimer.Tick += (s, e) => { bubbleHideTimer.Stop(); CloseProgressBubble(); };
 
+            lyricText.FontSize = 12.6;
+            lyricText.FontWeight = FontWeights.Bold;
+            lyricText.FontFamily = UiFont;
+            lyricText.Foreground = MangaInk;
+            lyricText.TextAlignment = TextAlignment.Center;
+            lyricText.TextWrapping = TextWrapping.NoWrap;
+            lyricText.MaxWidth = 280;
+            lyricText.TextTrimming = TextTrimming.CharacterEllipsis;
+            lyricText.IsHitTestVisible = false;
+
+            var lyricTransforms = new TransformGroup();
+            lyricTransforms.Children.Add(lyricScale);
+            lyricTransforms.Children.Add(lyricTilt);
+            lyricTransforms.Children.Add(lyricSlide);
+
+            lyricCard = new Border
+            {
+                Background = MangaWhite,
+                BorderBrush = MangaInk,
+                BorderThickness = new Thickness(2.0),
+                CornerRadius = new CornerRadius(13),
+                Padding = new Thickness(12, 6, 12, 7),
+                SnapsToDevicePixels = true,
+                Child = lyricText,
+                Effect = new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    BlurRadius = 0,
+                    ShadowDepth = 3.0,
+                    Direction = 315,
+                    Color = Color.FromRgb(0x0D, 0x0F, 0x14),
+                    Opacity = 0.95,
+                },
+                IsHitTestVisible = false,
+            };
+            Panel.SetZIndex(lyricCard, 1);
+
+            lyricTailFill.Fill = MangaWhite;
+            lyricTailStroke.Stroke = MangaInk;
+            lyricTailStroke.StrokeThickness = 2.0;
+            lyricTailStroke.StrokeStartLineCap = PenLineCap.Round;
+            lyricTailStroke.StrokeEndLineCap = PenLineCap.Round;
+            lyricTailStroke.StrokeLineJoin = PenLineJoin.Round;
+
+            var tailGrid = new Grid { IsHitTestVisible = false };
+            tailGrid.Children.Add(lyricTailFill);
+            tailGrid.Children.Add(lyricTailStroke);
+            lyricTailHost.Child = tailGrid;
+            lyricTailHost.VerticalAlignment = VerticalAlignment.Bottom;
+            Panel.SetZIndex(lyricTailHost, 3);
+
+            // Classic manga shout speed ticks with crisp white sticker halo so they pop on dark & light apps
+            var burstGeo = Geometry.Parse("M 0,10 L 3,0 M 9,11 L 15,2 M 14,16 L 23,12");
+            lyricDropBurstBg.Stroke = MangaWhite;
+            lyricDropBurstBg.StrokeThickness = 4.8;
+            lyricDropBurstBg.StrokeStartLineCap = PenLineCap.Round;
+            lyricDropBurstBg.StrokeEndLineCap = PenLineCap.Round;
+            lyricDropBurstBg.Data = burstGeo;
+            lyricDropBurstBg.HorizontalAlignment = HorizontalAlignment.Right;
+            lyricDropBurstBg.VerticalAlignment = VerticalAlignment.Top;
+            lyricDropBurstBg.Margin = new Thickness(0, -14, -14, 0);
+            lyricDropBurstBg.Visibility = Visibility.Collapsed;
+            Panel.SetZIndex(lyricDropBurstBg, 4);
+
+            lyricDropBurst.Stroke = MangaInk;
+            lyricDropBurst.StrokeThickness = 2.2;
+            lyricDropBurst.StrokeStartLineCap = PenLineCap.Round;
+            lyricDropBurst.StrokeEndLineCap = PenLineCap.Round;
+            lyricDropBurst.Data = burstGeo;
+            lyricDropBurst.HorizontalAlignment = HorizontalAlignment.Right;
+            lyricDropBurst.VerticalAlignment = VerticalAlignment.Top;
+            lyricDropBurst.Margin = new Thickness(0, -14, -14, 0);
+            lyricDropBurst.Visibility = Visibility.Collapsed;
+            Panel.SetZIndex(lyricDropBurst, 5);
+
+            lyricShell.Margin = new Thickness(16, 18, 18, 18);
+            lyricShell.Opacity = 0;
+            lyricShell.RenderTransformOrigin = new Point(0.15, 0.85);
+            lyricShell.RenderTransform = lyricTransforms;
+            lyricShell.Children.Add(lyricCard);
+            lyricShell.Children.Add(lyricTailHost);
+            lyricShell.Children.Add(lyricDropBurstBg);
+            lyricShell.Children.Add(lyricDropBurst);
+            UpdateMangaTailGeometry(true, 2.0);
+
+            lyricWindow = new Window
+            {
+                Title = "AgyPet Live Lyrics",
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Background = Brushes.Transparent,
+                Topmost = true,
+                ShowInTaskbar = false,
+                ShowActivated = false,
+                IsHitTestVisible = false,
+                ResizeMode = ResizeMode.NoResize,
+                SizeToContent = SizeToContent.WidthAndHeight,
+                Content = lyricShell,
+            };
+            lyricWindow.SourceInitialized += (s, e) =>
+            {
+                IntPtr lh = new WindowInteropHelper(lyricWindow).Handle;
+                int ex = GetWindowLong(lh, GWL_EXSTYLE);
+                SetWindowLong(lh, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT);
+            };
+            lyricWindow.SizeChanged += (s, e) => { if (isLyricOpen) UpdateLyricWindowPosition(true); };
+
+            lyricsService.Enabled = settings.LiveLyrics;
+            lyricsService.Start();
+
             RebuildMascot();
             AutomationProperties.SetName(stage, "AgyPet companion");
             AutomationProperties.SetName(hoverCard, "Active Antigravity sessions");
@@ -498,8 +636,11 @@ namespace AgyPet
                 menuDismissTimer.Stop();
                 CloseHoverWindow();
                 CloseProgressBubble();
+                HideLyricsOverlay();
+                lyricsService.Dispose();
                 try { hoverWindow.Close(); } catch { }
                 try { bubbleWindow.Close(); } catch { }
+                try { lyricWindow.Close(); } catch { }
                 if (selfHwndSource != null)
                 {
                     selfHwndSource.RemoveHook(OnWndProc);
@@ -971,6 +1112,298 @@ namespace AgyPet
             if (mascot != null) mascot.RefreshVisuals();
         }
 
+        public void SetLiveLyrics(bool enabled)
+        {
+            settings.LiveLyrics = enabled;
+            settings.Save();
+            lyricsService.Enabled = enabled;
+            if (!enabled) HideLyricsOverlay();
+            ApplyResolvedMascotState();
+            if (mascot != null) mascot.RefreshVisuals();
+        }
+
+        public void OpenLyricsFolder()
+        {
+            try
+            {
+                lyricsService.EnsureLyricsDirectory();
+                Process.Start(new ProcessStartInfo("explorer.exe", "\"" + LyricsEngine.LyricsDir + "\"") { UseShellExecute = true });
+            }
+            catch { }
+        }
+
+        public void ReloadLyricPacks()
+        {
+            lyricsService.EnsureLyricsDirectory();
+            lyricsService.ReloadPacks();
+        }
+
+        public string GetLyricsStatusSummary()
+        {
+            return lyricsService.GetStatusSummary();
+        }
+
+        void UpdateMangaTailGeometry(bool tailOnLeftSide, double strokeThickness)
+        {
+            // tailOnLeftSide == true when bubble sits on viewer's right (mascot's left): tail points down-left to mouth.
+            lyricTailStroke.StrokeThickness = strokeThickness;
+            if (tailOnLeftSide)
+            {
+                lyricTailHost.HorizontalAlignment = HorizontalAlignment.Left;
+                lyricTailHost.Margin = new Thickness(10, 0, 0, -9);
+                lyricTailFill.Data = Geometry.Parse("M 2,-4 L 16,-4 L 13,0 L 0,10 L 4,0 Z");
+                lyricTailStroke.Data = Geometry.Parse("M 4,0 L 0,10 L 13,0");
+                lyricShell.RenderTransformOrigin = new Point(0.15, 0.88);
+            }
+            else
+            {
+                lyricTailHost.HorizontalAlignment = HorizontalAlignment.Right;
+                lyricTailHost.Margin = new Thickness(0, 0, 10, -9);
+                lyricTailFill.Data = Geometry.Parse("M 0,-4 L 14,-4 L 12,0 L 16,10 L 3,0 Z");
+                lyricTailStroke.Data = Geometry.Parse("M 3,0 L 16,10 L 12,0");
+                lyricShell.RenderTransformOrigin = new Point(0.85, 0.88);
+            }
+            lastLyricTailRight = tailOnLeftSide;
+        }
+
+        void HideLyricsOverlay()
+        {
+            bool changed = isLyricOpen || lastLyricCueIndex != -1;
+            isLyricOpen = false;
+            lastLyricCueIndex = -1;
+            lastLyricTrackKey = "";
+            lastLyricDisplayText = "";
+            lastLyricWasDrop = false;
+            lyricNeedsMeasure = true;
+            if (lyricWindow != null && lyricWindow.IsVisible)
+                lyricWindow.Hide();
+            if (mascot != null && mascot.SuppressMusicNotes)
+                mascot.SuppressMusicNotes = false;
+            if (changed && mascot != null)
+                mascot.RefreshVisuals();
+        }
+
+        void UpdateLyricWindowPosition(bool forceMeasure = false)
+        {
+            if (lyricWindow == null || !isLyricOpen) return;
+            Rect work = SystemParameters.WorkArea;
+            double spriteW = 11.0 * ActivePixelSize;
+            double spriteH = 9.0 * ActivePixelSize;
+            double padX = StagePadX;
+            double padY = StagePadY;
+            if (mascot != null && mascot.IsLoaded)
+            {
+                try
+                {
+                    Point c = mascot.TransformToAncestor(this).Transform(new Point(mascot.Width * 0.5, 0));
+                    padX = c.X - spriteW * 0.5;
+                    padY = c.Y;
+                }
+                catch { }
+            }
+
+            if (forceMeasure || lyricNeedsMeasure || lyricWindow.ActualWidth <= 10)
+            {
+                lyricShell.Measure(new Size(340, 130));
+                lastLyricMeasuredW = Math.Max(90.0, lyricShell.DesiredSize.Width);
+                lastLyricMeasuredH = Math.Max(52.0, lyricShell.DesiredSize.Height);
+                lyricNeedsMeasure = false;
+            }
+            double lw = lyricWindow.ActualWidth > 10 ? lyricWindow.ActualWidth : lastLyricMeasuredW;
+            double lh = lyricWindow.ActualHeight > 10 ? lyricWindow.ActualHeight : lastLyricMeasuredH;
+
+            double mascotLeft = Left + padX;
+            double mascotRight = mascotLeft + spriteW;
+            double mascotMouthY = Top + padY + spriteH * 0.42;
+
+            // Always keep manga speech bubble locked on viewer's right (mascot's left) — zero left/right flipping.
+            // If clamped against the right monitor edge, lift cleanly above his head so text stays 100% readable
+            // without covering his eyes or jumping across sides.
+            lyricPlacedRight = true;
+            if (!lastLyricTailRight)
+                UpdateMangaTailGeometry(true, lastLyricWasDrop ? 2.8 : 2.0);
+
+            double desiredX = mascotRight - 14.0;
+            double x = Math.Max(work.Left - 8.0, Math.Min(work.Right - lw + 8.0, desiredX));
+            double y = mascotMouthY - lh + 24.0;
+
+            bool overlapsMascot = x < (mascotRight - 16.0) && (x + lw) > (mascotLeft + 10.0);
+            if (overlapsMascot)
+            {
+                double headGap = settings.NewYearsCap ? 10.0 : 2.0;
+                double aboveY = Top + padY - lh + 16.0 - headGap;
+                y = aboveY >= (work.Top - 6.0) ? aboveY : (Top + padY + spriteH - 12.0);
+            }
+            y = Math.Max(work.Top - 6.0, Math.Min(work.Bottom - lh + 8.0, y));
+
+            if (double.IsNaN(lyricWindow.Left) || Math.Abs(lyricWindow.Left - x) > 0.2)
+                lyricWindow.Left = x;
+            if (double.IsNaN(lyricWindow.Top) || Math.Abs(lyricWindow.Top - y) > 0.2)
+                lyricWindow.Top = y;
+        }
+
+        void ApplyLyricStyle(bool isDrop, string displayText)
+        {
+            bool hasDeva = LyricsEngine.ContainsDevanagari(displayText);
+            string styleKey = (isDrop ? "D" : "H") + "|" + (hasDeva ? "dv" : "lt") + "|" + (lyricPlacedRight ? "R" : "L");
+            if (styleKey == lastLyricStyleKey) return;
+            lastLyricStyleKey = styleKey;
+            lyricNeedsMeasure = true;
+
+            lyricText.FontFamily = (hasDeva || isDrop) ? (hasDeva ? DevanagariFont : UiFont) : UiFont;
+            lyricText.Foreground = MangaInk;
+            lyricCard.Background = MangaWhite;
+            lyricCard.BorderBrush = MangaInk;
+
+            double stroke = isDrop ? 2.8 : 2.0;
+            lyricCard.BorderThickness = new Thickness(stroke);
+            UpdateMangaTailGeometry(lyricPlacedRight, stroke);
+
+            if (isDrop)
+            {
+                lyricText.FontSize = hasDeva ? 18.0 : 15.5;
+                lyricText.FontWeight = FontWeights.Bold;
+                lyricCard.CornerRadius = new CornerRadius(14);
+                lyricCard.Padding = new Thickness(14, 6, 14, 8);
+                lyricDropBurstBg.Visibility = Visibility.Visible;
+                lyricDropBurst.Visibility = Visibility.Visible;
+                lyricCard.Effect = new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    BlurRadius = 0,
+                    ShadowDepth = 4.2,
+                    Direction = 315,
+                    Color = Color.FromRgb(0x0D, 0x0F, 0x14),
+                    Opacity = 1.0,
+                };
+            }
+            else
+            {
+                lyricText.FontSize = hasDeva ? 13.5 : 12.6;
+                lyricText.FontWeight = FontWeights.Bold;
+                lyricCard.CornerRadius = new CornerRadius(13);
+                lyricCard.Padding = new Thickness(12, 6, 12, 7);
+                lyricDropBurstBg.Visibility = Visibility.Collapsed;
+                lyricDropBurst.Visibility = Visibility.Collapsed;
+                lyricCard.Effect = new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    BlurRadius = 0,
+                    ShadowDepth = 3.0,
+                    Direction = 315,
+                    Color = Color.FromRgb(0x0D, 0x0F, 0x14),
+                    Opacity = 0.95,
+                };
+            }
+        }
+
+        void UpdateLiveLyricsOverlay()
+        {
+            if (lyricWindow == null) return;
+            if (!settings.LiveLyrics || dragging || isHoverOpen || isBubbleOpen || IsAnyMenuActive || Visibility != Visibility.Visible)
+            {
+                HideLyricsOverlay();
+                return;
+            }
+
+            DateTime nowUtc = DateTime.UtcNow;
+            LyricCue cue;
+            int cueIdx;
+            double cueAge;
+            bool isDrop;
+            bool playing;
+            string sourceLabel;
+            string trackKey;
+            if (!lyricsService.TryGetActiveCue(nowUtc, out cue, out cueIdx, out cueAge, out isDrop, out playing, out sourceLabel, out trackKey))
+            {
+                HideLyricsOverlay();
+                return;
+            }
+
+            string displayText = cue.GetDisplayText(isDrop);
+            bool dropJustTriggered = isDrop && !lastLyricWasDrop;
+            bool isNewCue = !isLyricOpen || cueIdx != lastLyricCueIndex || trackKey != lastLyricTrackKey || displayText != lastLyricDisplayText;
+
+            if (dropJustTriggered)
+                liveDropAnimStartUtc = nowUtc;
+
+            if (isNewCue)
+            {
+                lastLyricCueIndex = cueIdx;
+                lastLyricTrackKey = trackKey;
+                lastLyricDisplayText = displayText;
+                lastLyricWasDrop = isDrop;
+                ApplyLyricStyle(isDrop, displayText);
+                lyricText.Text = displayText;
+                isLyricOpen = true;
+                if (mascot != null && !mascot.SuppressMusicNotes)
+                {
+                    mascot.SuppressMusicNotes = true;
+                    mascot.RefreshVisuals();
+                }
+                if (!lyricWindow.IsVisible)
+                    lyricWindow.Show();
+                UpdateLyricWindowPosition(true);
+            }
+            else
+            {
+                lastLyricWasDrop = isDrop;
+                ApplyLyricStyle(isDrop, displayText);
+                UpdateLyricWindowPosition(false);
+            }
+
+            double cueDur = Math.Max(0.25, cue.EndSec - cue.StartSec);
+            double remaining = Math.Max(0.0, cueDur - cueAge);
+            double scale = 1.0;
+            double slideY = 0.0;
+            double tilt = 0.0;
+            double opacity = 1.0;
+
+            if (isDrop)
+            {
+                double animAge = dropJustTriggered || liveDropAnimStartUtc > DateTime.MinValue
+                    ? Math.Min(cueAge, Math.Max(0.0, (nowUtc - liveDropAnimStartUtc).TotalSeconds))
+                    : cueAge;
+                if (animAge < 0.08)
+                {
+                    double p = animAge / 0.08;
+                    double ease = 1.0 - (1.0 - p) * (1.0 - p);
+                    scale = 0.68 + (1.24 - 0.68) * ease;
+                    slideY = 6.0 - 9.0 * ease;
+                    tilt = (lyricPlacedRight ? -3.0 : 3.0) * ease;
+                    opacity = 1.0;
+                }
+                else if (animAge < 0.24)
+                {
+                    double p = (animAge - 0.08) / 0.16;
+                    double ease = 1.0 - Math.Pow(1.0 - p, 3.0);
+                    scale = 1.24 + (1.0 - 1.24) * ease;
+                    slideY = -3.0 + 3.0 * ease;
+                    tilt = (lyricPlacedRight ? -3.0 : 3.0) * (1.0 - ease);
+                    opacity = 1.0;
+                }
+                if (cueDur >= 0.45 && remaining < 0.09)
+                    opacity = Math.Min(opacity, remaining / 0.09);
+            }
+            else
+            {
+                if (cueAge < 0.10)
+                {
+                    double p = cueAge / 0.10;
+                    double ease = 1.0 - Math.Pow(1.0 - p, 3.0);
+                    scale = 0.85 + 0.15 * ease;
+                    slideY = 4.0 * (1.0 - ease);
+                    opacity = ease;
+                }
+                if (cueDur >= 0.40 && remaining < 0.08)
+                    opacity = Math.Min(opacity, remaining / 0.08);
+            }
+
+            lyricScale.ScaleX = scale;
+            lyricScale.ScaleY = scale;
+            lyricTilt.Angle = tilt;
+            lyricSlide.Y = slideY;
+            lyricShell.Opacity = Math.Max(0.0, Math.Min(1.0, opacity));
+        }
+
         public void SetDarkEyes(bool enabled)
         {
             settings.DarkEyes = enabled;
@@ -1047,6 +1480,7 @@ namespace AgyPet
                 hoverLeaveTimer.Stop();
                 CloseHoverWindow();
                 CloseProgressBubble();
+                HideLyricsOverlay();
                 if (Visibility != Visibility.Hidden)
                     Visibility = Visibility.Hidden;
                 return true;
@@ -1873,7 +2307,11 @@ namespace AgyPet
             double dt = Math.Min(0.05, Math.Max(0.001, (now - lastAnimTime).TotalSeconds));
             lastAnimTime = now;
 
-            if (dragging || IsAnyMenuActive || Visibility != Visibility.Visible || double.IsNaN(targetLeft)) return;
+            if (dragging || IsAnyMenuActive || Visibility != Visibility.Visible || double.IsNaN(targetLeft))
+            {
+                HideLyricsOverlay();
+                return;
+            }
             double curFootX = Left + StagePadX + 5.5 * activeRenderPixelSize;
             double curFootY = Top + StagePadY + 9.0 * activeRenderPixelSize;
             if (double.IsNaN(moveState.BaseX) || double.IsNaN(moveState.BaseY))
@@ -1912,6 +2350,7 @@ namespace AgyPet
                     if (isBubbleOpen) UpdateBubblePopupPosition();
                     if (isHoverOpen) UpdateHoverPopupPosition();
                 }
+                UpdateLiveLyricsOverlay();
                 return;
             }
 
@@ -1934,6 +2373,7 @@ namespace AgyPet
             Top = clampedFootY - StagePadY - 9.0 * activeRenderPixelSize;
             if (isBubbleOpen) UpdateBubblePopupPosition();
             if (isHoverOpen) UpdateHoverPopupPosition();
+            UpdateLiveLyricsOverlay();
         }
 
         void SnapToTarget()
@@ -2383,6 +2823,7 @@ namespace AgyPet
         {
             hoverLeaveTimer.Stop();
             CloseProgressBubble();
+            HideLyricsOverlay();
             if (!settings.ShowHoverCard || dragging || IsAnyMenuActive || tracker.IsInFront || Visibility != Visibility.Visible) return;
             RenderHoverContent();
 
@@ -2771,6 +3212,10 @@ namespace AgyPet
             appearanceMenu.Items.Add(ActionItem(L.T("menu.size.reset"), () => ApplyPixelSize(PetSettings.DefaultPixelSize, true)));
             appearanceMenu.Items.Add(new Separator());
             appearanceMenu.Items.Add(CheckItem(L.T("menu.headphones"), settings.Headphones, () => SetHeadphones(!settings.Headphones)));
+            appearanceMenu.Items.Add(CheckItem(L.T("menu.live_lyrics"), settings.LiveLyrics, () => SetLiveLyrics(!settings.LiveLyrics)));
+            appearanceMenu.Items.Add(new MenuItem { Header = GetLyricsStatusSummary(), IsEnabled = false });
+            appearanceMenu.Items.Add(ActionItem(L.T("menu.lyrics_folder"), OpenLyricsFolder));
+            appearanceMenu.Items.Add(ActionItem(L.T("menu.lyrics_reload"), ReloadLyricPacks));
             appearanceMenu.Items.Add(CheckItem(L.T("menu.new_years_cap"), settings.NewYearsCap, () => SetNewYearsCap(!settings.NewYearsCap)));
             appearanceMenu.Items.Add(CheckItem(L.T("menu.idle_snow"), settings.IdleSnow, () => SetIdleSnow(!settings.IdleSnow)));
             appearanceMenu.Items.Add(CheckItem(L.T("menu.dark_eyes"), settings.DarkEyes, () => SetDarkEyes(!settings.DarkEyes)));

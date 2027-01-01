@@ -18,6 +18,8 @@ namespace AgyPet
         ToolStripMenuItem autoGeminiSkinItem;
         ToolStripMenuItem updateItem;
         ToolStripMenuItem headphonesItem;
+        ToolStripMenuItem liveLyricsItem;
+        ToolStripMenuItem lyricsSourceItem;
         ToolStripMenuItem newYearsCapItem;
         ToolStripMenuItem idleSnowItem;
         ToolStripMenuItem darkEyesItem;
@@ -137,6 +139,10 @@ namespace AgyPet
                 progressBubbleItem.Checked = settings.ShowProgressBubble;
             if (headphonesItem != null)
                 headphonesItem.Checked = settings.Headphones;
+            if (liveLyricsItem != null)
+                liveLyricsItem.Checked = settings.LiveLyrics;
+            if (lyricsSourceItem != null)
+                lyricsSourceItem.Text = window.GetLyricsStatusSummary();
             if (newYearsCapItem != null)
                 newYearsCapItem.Checked = settings.NewYearsCap;
             if (idleSnowItem != null)
@@ -323,6 +329,12 @@ namespace AgyPet
             appearanceMenu.DropDownItems.Add(new ToolStripSeparator());
             headphonesItem = new ToolStripMenuItem(L.T("menu.headphones"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(() => window.SetHeadphones(!settings.Headphones))));
             appearanceMenu.DropDownItems.Add(headphonesItem);
+            liveLyricsItem = new ToolStripMenuItem(L.T("menu.live_lyrics"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(() => window.SetLiveLyrics(!settings.LiveLyrics))));
+            appearanceMenu.DropDownItems.Add(liveLyricsItem);
+            lyricsSourceItem = new ToolStripMenuItem(window.GetLyricsStatusSummary()) { Enabled = false };
+            appearanceMenu.DropDownItems.Add(lyricsSourceItem);
+            appearanceMenu.DropDownItems.Add(new ToolStripMenuItem(L.T("menu.lyrics_folder"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(window.OpenLyricsFolder))));
+            appearanceMenu.DropDownItems.Add(new ToolStripMenuItem(L.T("menu.lyrics_reload"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(window.ReloadLyricPacks))));
             newYearsCapItem = new ToolStripMenuItem(L.T("menu.new_years_cap"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(() => window.SetNewYearsCap(!settings.NewYearsCap))));
             appearanceMenu.DropDownItems.Add(newYearsCapItem);
             idleSnowItem = new ToolStripMenuItem(L.T("menu.idle_snow"), null, (s, e) => window.Dispatcher.BeginInvoke(new Action(() => window.SetIdleSnow(!settings.IdleSnow))));

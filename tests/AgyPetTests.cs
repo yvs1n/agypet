@@ -1172,6 +1172,182 @@ namespace AgyPet.Tests
                 AssertEq(MascotMood.Working, ActivityMonitor.MoodForTool("replace_file_content"));
             });
 
+            Run("LyricsEngine computes Chrome GSMTC effectivePos, parses Hinglish/Devanagari packs, and applies offsetMs", () =>
+            {
+                DateTime baseUtc = new DateTime(2027, 1, 1, 15, 0, 0, DateTimeKind.Utc);
+                var snap = new MediaSnapshot
+                {
+                    IsPlaying = true,
+                    Title = "Victory Lap x Seedhe Maut (Official Edit) - YouTube",
+                    Artist = "Kbhumbri",
+                    PositionSec = 208.20,
+                    DurationSec = 240.0,
+                    LastUpdatedUtc = new DateTimeOffset(baseUtc, TimeSpan.Zero),
+                    CapturedUtc = baseUtc,
+                };
+                double eff = LyricsEngine.ComputeEffectivePositionSec(snap, baseUtc.AddSeconds(2.04));
+                AssertTrue(Math.Abs(eff - 210.24) < 0.01, "Chrome effectivePos should advance by (UtcNow - LastUpdatedTime)");
+                snap.IsPlaying = false;
+                AssertTrue(Math.Abs(LyricsEngine.ComputeEffectivePositionSec(snap, baseUtc.AddSeconds(5.0)) - 208.20) < 0.01, "Paused position stays frozen");
+                snap.IsPlaying = true;
+                AssertTrue(Math.Abs(LyricsEngine.ComputeEffectivePositionSec(snap, baseUtc.AddSeconds(80.0)) - 240.0) < 0.01, "Position clamps to DurationSec");
+
+                string json = @"{
+                  ""titleMatch"": [""Victory Lap x Seedhe Maut"", ""Kbhumbri edit""],
+                  ""artist"": ""Kbhumbri"",
+                  ""durationSec"": 240,
+                  ""offsetMs"": 300,
+                  ""source"": ""gemini-pack"",
+                  ""cues"": [
+                    { ""t"": 10.0, ""end"": 11.4, ""text"": ""teri yaad mein"", ""style"": ""hinglish"" },
+                    { ""t"": 11.2, ""end"": 12.6, ""text"": ""आग लगा दे"", ""style"": ""drop"" }
+                  ]
+                }";
+                var pack = LyricsEngine.ParsePackJson(json, "victory-lap.json");
+                AssertTrue(pack != null && pack.Cues.Length == 2, "Pack should parse 2 cues");
+                AssertTrue(pack.Cues[0].EndSec < pack.Cues[1].StartSec, "Overlapping cue should be trimmed cleanly");
+                AssertTrue(!pack.Cues[0].IsDrop && pack.Cues[1].IsDrop, "Drop style flag should parse");
+                AssertTrue(LyricsEngine.ContainsDevanagari(pack.Cues[1].Text), "Devanagari detector should match Hindi drop text");
+                AssertTrue(!LyricsEngine.ContainsDevanagari(pack.Cues[0].Text), "Devanagari detector should reject pure Latin");
+
+                var idx = new System.Collections.Generic.List<LyricPackEntry>
+                {
+                    new LyricPackEntry { FilePath = "victory-lap.json", TitleMatches = pack.TitleMatches, DurationSec = 240, OffsetMs = 300 }
+                };
+                AssertTrue(LyricsEngine.MatchPack(idx, "Victory Lap x Seedhe Maut (Fred again X Skepta X Seedhe Maut X Krsna) - Kbhumbri edit", "Kbhumbri", 240) != null, "Should match mashup title");
+                AssertTrue(LyricsEngine.MatchPack(idx, "Bohemian Rhapsody", "Queen", 355) == null, "Should reject unrelated track");
+
+                var mashupIdx = new System.Collections.Generic.List<LyricPackEntry>
+                {
+                    new LyricPackEntry { FilePath = "14-smoke.json", TitleMatches = new[] { "SMOKE - KHATTA FLOW/LUKA CHIPPI REMIX | SEEDHE MAUT, KRSNA, BANDZO3rd | 2023", "SMOKE - KHATTA FLOW/LUKA CHIPPI REMIX" }, Artist = "Smoke", DurationSec = 112 },
+                    new LyricPackEntry { FilePath = "13-opium.json", TitleMatches = new[] { "\"NAMASTUTE\" by Seedhe Maut but it's Opium | Playboi Carti", "Namastute but it's Opium" }, Artist = "The TANWR's Vault", DurationSec = 132 },
+                    new LyricPackEntry { FilePath = "09-bigdawgs.json", TitleMatches = new[] { "BIG DAWGS MASHUP | Hanumankind x Seedhe Maut", "BIG DAWGS MASHUP" }, Artist = "Nir Visuals", DurationSec = 191 },
+                };
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "Luka Chippi", "Seedhe Maut & Bandzo3rd", 142) == null,
+                    "Official Luka Chippi must NOT be hijacked by Smoke remix pack");
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "Namastute", "Seedhe Maut", 120) == null,
+                    "Official Namastute must NOT be hijacked by Opium remix pack");
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "Big Dawgs", "Hanumankind", 190) == null,
+                    "Official Big Dawgs must NOT be hijacked by mashup pack even at matching duration");
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "SMOKE - KHATTA FLOW/LUKA CHIPPI REMIX | SEEDHE MAUT, KRSNA", "Smoke", 112) != null,
+                    "Actual Smoke remix must still match pack 14");
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "BIG DAWGS MASHUP | Hanumankind x Seedhe Maut", "Nir Visuals", 191) != null,
+                    "Actual Big Dawgs mashup must still match pack 09");
+
+                var boundaryIdx = new System.Collections.Generic.List<LyricPackEntry>
+                {
+                    new LyricPackEntry { FilePath = "13-opium.json", TitleMatches = new[] { "Namastute but it's Opium", "Evil Jordan" }, Artist = "The TANWR's Vault", DurationSec = 132, MatchMode = "strict" },
+                    new LyricPackEntry { FilePath = "07-kbhumbri.json", TitleMatches = new[] { "Victory Lap x Seedhe Maut - Kbhumbri edit", "Kbhumbri edit" }, Artist = "KBhumbri", DurationSec = 157, MatchMode = "strict" },
+                    new LyricPackEntry { FilePath = "01-mukt.json", TitleMatches = new[] { "Victory Lap x Seedhe Maut (MUKT flip)", "MUKT flip" }, Artist = "MuktMusic", DurationSec = 129, MatchMode = "strict" },
+                    new LyricPackEntry { FilePath = "studio-clash.json", TitleMatches = new[] { "Dreams" }, Artist = "Fleetwood Mac", DurationSec = 257, MatchMode = "strict" },
+                };
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Evil Jordan", "Playboi Carti", 183) == null,
+                    "Hard duration + artist gate must block bare alias Evil Jordan on official song (51s diff)");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Evil Jordan", "Playboi Carti", 132) == null,
+                    "Artist gate must block bare non-mashup alias Evil Jordan even at identical duration");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Dreams", "NF", 257) == null,
+                    "Same-duration, exact-title pack must NOT hijack another artist's song");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Dreams", "Fleetwood Mac", 257) != null,
+                    "Same-artist, same-duration exact match should still work");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Victory Lap x Seedhe Maut (Fred again X Skepta) - Kbhumbri edit", "Fred again..", 159) != null,
+                    "Unique mashup edit tag should still match reupload with different channel/artist within 6s");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Victory Lap x Seedhe Maut (MUKT flip)", "MuktMusic - Topic", 129) != null,
+                    "Mashup with ' - Topic' suffix should still match");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Victory Lap x Seedhe Maut (MUKT flip)", "MuktMusic", 220) == null,
+                    "Hard duration gate (>12s) must reject drastically different cut even on exact title");
+                AssertEq("Source: Studio (LRCLIB) · Luka Chippi", LyricsEngine.FormatLyricsSourceStatus(true, true, "Luka Chippi", "lrclib", "Luka Chippi - Seedhe Maut"));
+                AssertEq("Source: Offline Pack · 14-smoke.json", LyricsEngine.FormatLyricsSourceStatus(true, true, "SMOKE REMIX", "pack:gemini-web", "14-smoke.json"));
+                AssertEq("Source: None (no clean sync) · BUZZ", LyricsEngine.FormatLyricsSourceStatus(true, true, "BUZZ", "none", ""));
+                AssertEq("Source: Idle (no media)", LyricsEngine.FormatLyricsSourceStatus(true, false, "", "", ""));
+
+                LyricCue cue;
+                int cueIdx;
+                // offsetMs = +300 delays lyrics: at 10.1s adjusted=9.8s (not yet visible), at 10.4s adjusted=10.1s (visible)
+                AssertTrue(!LyricsEngine.FindActiveCue(pack.Cues, 10.1, 300, out cue, out cueIdx), "Positive offsetMs should delay cue start");
+                AssertTrue(LyricsEngine.FindActiveCue(pack.Cues, 10.4, 300, out cue, out cueIdx) && cueIdx == 0, "Should activate first cue after offset delay");
+                AssertTrue(LyricsEngine.FindActiveCue(pack.Cues, 12.0, 300, out cue, out cueIdx) && cue.IsDrop, "Should activate drop cue");
+                AssertTrue(!LyricsEngine.FindActiveCue(pack.Cues, 25.0, 300, out cue, out cueIdx), "Instrumental gap returns false");
+            });
+
+            Run("LyricsEngine splits synced LRC into 2-3 word edit bursts, picks best LRCLIB result, and suppresses notes cleanly", () =>
+            {
+                var fourWords = LyricsEngine.SplitIntoEditChunks("ek do teen chaar", 3);
+                AssertEq(2, fourWords.Count);
+                AssertEq("ek do", fourWords[0]);
+                AssertEq("teen chaar", fourWords[1]);
+
+                string lrc = "[offset:0]\n[00:10.00] we got the city on lock tonight\n[00:14.00] no sleep\n[00:30.00] outro line";
+                var cues = LyricsEngine.ParseLrcToEditCues(lrc, 35.0);
+                AssertTrue(cues.Length >= 4, "LRC line should be split into multiple 2-3 word edit bursts");
+                AssertTrue(cues[cues.Length - 2].EndSec < 19.0, "Long instrumental gap should cap line duration so notes reappear");
+
+                string searchJson = @"[
+                  {""trackName"":""Asal G"",""artistName"":""Wrong Artist"",""duration"":300,""syncedLyrics"":""[00:01.00] wrong""},
+                  {""trackName"":""Asal G"",""artistName"":""Seedhe Maut"",""duration"":196,""syncedLyrics"":""[00:05.00] asal g""}
+                ]";
+                string meta;
+                string picked = LyricsEngine.SelectBestLrclibSynced(searchJson, "Asal G (Official Audio)", "Seedhe Maut - Topic", 195, out meta);
+                AssertTrue(picked != null && picked.Contains("asal g"), "Should choose closest artist + duration synced lyrics");
+
+                string untitledJson = @"[
+                  {""trackName"":""Untitled"",""artistName"":""Simple Plan"",""duration"":233,""syncedLyrics"":""[00:55.00] out of your way""}
+                ]";
+                AssertTrue(LyricsEngine.SelectBestLrclibSynced(untitledJson, "Untitled", "Raga, Seedhe Maut & Hurricane", 233, out meta) == null,
+                    "Must reject wrong artist on namesake track like Untitled");
+                AssertTrue(LyricsEngine.SelectBestLrclibSynced(untitledJson, "Untitled", "", 233, out meta) == null,
+                    "Must reject ambiguous 1-word title when artist is unknown");
+
+                string sparseLrc = "[00:07.10] line1\n[00:09.20] line2\n[00:10.80] line3\n[00:28.70] line4\n[00:30.10] line5\n[01:06.70] line6\n[01:57.59] line7";
+                AssertTrue(LyricsEngine.IsSparseOrBrokenLrc(sparseLrc, 232.0), "Should flag 7-line upload for 232s track as sparse/broken");
+                AssertTrue(!LyricsEngine.IsSparseOrBrokenLrc(sparseLrc, 35.0), "Should not flag short <60s fixture as sparse");
+                string sparseSearchJson = @"[
+                  {""trackName"":""BUZZ"",""artistName"":""KR$NA, Seedhe Maut"",""duration"":232,""syncedLyrics"":""[00:07.10] a\n[00:28.70] b\n[01:57.59] c""}
+                ]";
+                AssertTrue(LyricsEngine.SelectBestLrclibSynced(sparseSearchJson, "BUZZ", "KR$NA & Seedhe Maut", 231, out meta, true) == null,
+                    "rejectSparse must reject broken low-density LRCLIB search hits");
+
+                var mWithNotes = new Mascot(4.2, Mascot.ClassicSkin) { Mood = MascotMood.Idle, ShowHeadphones = true, IsPlayingMusic = true, SuppressMusicNotes = false };
+                mWithNotes.Snap(4);
+                int airWithNotes = mWithNotes.AirLayer.Children.Count;
+                int gearWithNotes = mWithNotes.GearLayer.Children.Count;
+
+                var mLyrics = new Mascot(4.2, Mascot.ClassicSkin) { Mood = MascotMood.Idle, ShowHeadphones = true, IsPlayingMusic = true, SuppressMusicNotes = true };
+                mLyrics.Snap(4);
+                AssertEq(gearWithNotes, mLyrics.GearLayer.Children.Count);
+                AssertTrue(mLyrics.AirLayer.Children.Count < airWithNotes, "SuppressMusicNotes should hide floating notes while keeping headphones on");
+
+                var defaults = new PetSettings();
+                AssertTrue(defaults.LiveLyrics, "LiveLyrics should default to true");
+            });
+
+            Run("Transliterator converts Devanagari to street Hinglish while keeping original Hindi for live bass drops", () =>
+            {
+                AssertEq("tera bhai seedhe maut", LyricsEngine.TransliterateDevanagariToHinglish("तेरा भाई सीधे मौत"));
+                AssertEq("aag laga de", LyricsEngine.TransliterateDevanagariToHinglish("आग लगा दे"));
+                AssertEq("namaste", LyricsEngine.TransliterateDevanagariToHinglish("नमस्ते"));
+                AssertEq("main hoon zindagi", LyricsEngine.TransliterateDevanagariToHinglish("मैं हूँ ज़िंदगी"));
+                AssertEq("khel vs city", LyricsEngine.TransliterateDevanagariToHinglish("खेल vs city"));
+
+                string hindiLrc = "[00:05.00] तेरा भाई सीधे मौत\n[00:08.00] आग लगा दे";
+                var cues = LyricsEngine.ParseLrcToEditCues(hindiLrc, 12.0);
+                AssertTrue(cues.Length >= 2, "Hindi LRC should parse into cues");
+                AssertTrue(!LyricsEngine.ContainsDevanagari(cues[0].Text), "Normal cue Text must be Hinglish Roman script: " + cues[0].Text);
+                AssertTrue(LyricsEngine.ContainsDevanagari(cues[0].OriginalText), "OriginalText must preserve Hindi Devanagari for drops");
+                AssertEq(cues[0].OriginalText, cues[0].GetDisplayText(true));
+                AssertEq(cues[0].Text, cues[0].GetDisplayText(false));
+
+                var bass = new BassDropTracker(48000);
+                bool fired = false;
+                // 2.0s quiet 440 Hz
+                for (int i = 0; i < 48000 * 2; i++)
+                    bass.PushSample(0.05 * Math.Sin(2.0 * Math.PI * 440.0 * i / 48000.0));
+                // 0.6s heavy 80 Hz drop
+                for (int i = 0; i < (int)(48000 * 0.6); i++)
+                    if (bass.PushSample(0.90 * Math.Sin(2.0 * Math.PI * 80.0 * i / 48000.0)))
+                        fired = true;
+                AssertTrue(fired && bass.IsDropActiveNow, "Real-time 40-140 Hz BassDropTracker should detect 80 Hz drop");
+            });
+
             Console.WriteLine("Tests complete: " + passed + " passed, " + failed + " failed.");
             return failed == 0 ? 0 : 1;
         }

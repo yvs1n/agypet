@@ -112,6 +112,7 @@ namespace AgyPet
         public bool PinAboveTaskbar { get; set; }
         public bool LockPosition { get; set; }
         public bool Headphones { get; set; }
+        public bool LiveLyrics { get; set; }
         public bool NewYearsCap { get; set; }
         public bool IdleSnow { get; set; }
         public bool DarkEyes { get; set; }
@@ -180,6 +181,7 @@ namespace AgyPet
             PinAboveTaskbar = false;
             LockPosition = false;
             Headphones = false;
+            LiveLyrics = true;
             NewYearsCap = false;
             IdleSnow = false;
             DarkEyes = false;
@@ -245,6 +247,8 @@ namespace AgyPet
                             s.HasCompletedOnboarding = true;
                         if (raw.IndexOf("AutoGeminiSkin", StringComparison.OrdinalIgnoreCase) < 0)
                             s.AutoGeminiSkin = true;
+                        if (raw.IndexOf("LiveLyrics", StringComparison.OrdinalIgnoreCase) < 0)
+                            s.LiveLyrics = true;
                         s.Normalize();
                         return s;
                     }
