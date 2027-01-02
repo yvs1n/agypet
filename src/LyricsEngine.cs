@@ -60,6 +60,7 @@ namespace AgyPet
         public string SourceApp;
         public double PositionSec;
         public double DurationSec;
+        public double PlaybackRate;
         public DateTimeOffset LastUpdatedUtc;
         public DateTime CapturedUtc;
 
@@ -90,14 +91,21 @@ namespace AgyPet
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         static readonly Regex TrailingSiteNoiseRegex = new Regex(
-            @"\s*(?:-\s*youtube|\|\s*youtube|-\s*topic|\|\s*lyrics?|-\s*lyrics?|official\s+(?:music\s+)?video|official\s+audio|full\s+song|lyric(?:s)?\s+video)\s*$",
+            @"\s*(?:-\s*youtube|\|\s*youtube|-\s*topic|\|\s*lyrics?|-\s*lyrics?|official\s+(?:music\s+)?video|official\s+audio|official\s+visualizer|visualizer|full\s+song|lyric(?:s)?\s+video|m/v|(?:[-|\u2022]\s*)?prod\.?\s+by\s+[^|\u2022]+)\s*$",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         static readonly Regex NonWordRegex = new Regex(@"[^\p{L}\p{N}\s]+", RegexOptions.Compiled);
         static readonly Regex MultiSpaceRegex = new Regex(@"\s+", RegexOptions.Compiled);
 
         static readonly Regex LrcTagRegex = new Regex(@"\[(\d{1,2}):(\d{2})(?:[\.:](\d{1,3}))?\]", RegexOptions.Compiled);
+        static readonly Regex InlineLrcTagRegex = new Regex(@"<\d{1,2}:\d{2}(?:[\.:]\d{1,3})?>", RegexOptions.Compiled);
         static readonly Regex LrcOffsetRegex = new Regex(@"^\s*\[offset\s*:\s*([+-]?\d+)\s*\]", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex IntroCreditRegex = new Regex(
+            @"^\s*(?:synced|sync|lyrics|lrc|composed|written|produced|arranged|music|mixed|mastered)\s+by\b|^\s*(?:lyrics|lyricist|composer|music)\s*[:\uff1a]|^\s*credits\s*[:\uff1a]|(?:\u4f5c\u8bcd|\u4f5c\u66f2)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex AlwaysCreditRegex = new Regex(
+            @"^\s*(?:synced|sync|lyrics|lrc)\s+by\b|(?:\u4f5c\u8bcd|\u4f5c\u66f2)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         static readonly HashSet<string> StopTokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -116,8 +124,16 @@ namespace AgyPet
             get { return Path.Combine(PetSettings.DataDir, "lyrics"); }
         }
 
+        public static double ClampPlaybackRate(double rate)
+        {
+            if (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0.0) return 1.0;
+            if (rate < 0.25) return 0.25;
+            if (rate > 4.0) return 4.0;
+            return rate;
+        }
+
         // Chrome YouTube quirk fix:
-        // GSMTC TimelineProperties.Position goes stale between seeks/pauses, so advance by (UtcNow - LastUpdatedTime).
+        // GSMTC TimelineProperties.Position goes stale between seeks/pauses, so advance by (UtcNow - LastUpdatedTime) * PlaybackRate.
         public static double ComputeEffectivePositionSec(MediaSnapshot snap, DateTime utcNow)
         {
             double pos = snap.PositionSec;
@@ -125,18 +141,19 @@ namespace AgyPet
 
             if (snap.IsPlaying)
             {
+                double rate = ClampPlaybackRate(snap.PlaybackRate);
                 DateTimeOffset nowOffset = new DateTimeOffset(DateTime.SpecifyKind(utcNow, DateTimeKind.Utc), TimeSpan.Zero);
                 if (snap.LastUpdatedUtc.Year >= 2000)
                 {
                     double elapsed = (nowOffset - snap.LastUpdatedUtc).TotalSeconds;
                     if (elapsed > 0 && elapsed < 3600)
-                        pos += elapsed;
+                        pos += elapsed * rate;
                 }
                 else if (snap.CapturedUtc.Year >= 2000)
                 {
                     double elapsed = (utcNow - snap.CapturedUtc).TotalSeconds;
                     if (elapsed > 0 && elapsed < 3600)
-                        pos += elapsed;
+                        pos += elapsed * rate;
                 }
             }
 
@@ -202,13 +219,54 @@ namespace AgyPet
         {
             string s = StripTopicSuffix(artist);
             if (string.IsNullOrEmpty(s)) return "";
-            string[] parts = Regex.Split(s, @"\s*(?:,|&|\bfeat\.?\b|\bft\.?\b|\band\b|\bx\b)\s*", RegexOptions.IgnoreCase);
+            string[] parts = Regex.Split(s, @"\s*(?:,|&|\+|/|\bfeat\.?\b|\bft\.?\b)\s*|\s+x\s+", RegexOptions.IgnoreCase);
             foreach (string p in parts)
             {
                 string t = p.Trim();
                 if (t.Length >= 2) return t;
             }
             return s;
+        }
+
+        // Extracts "Artist - Track" from YouTube channel/label-as-artist uploads.
+        public static bool TryParseArtistTitle(string rawTitle, out string parsedArtist, out string parsedTitle)
+        {
+            parsedArtist = "";
+            parsedTitle = "";
+            string clean = CleanQueryTitle(rawTitle);
+            int idx = clean.IndexOf(" - ", StringComparison.Ordinal);
+            if (idx < 2 || idx + 3 >= clean.Length) return false;
+            string left = clean.Substring(0, idx).Trim();
+            string right = clean.Substring(idx + 3).Trim();
+            if (left.Length < 2 || right.Length < 2) return false;
+            parsedArtist = StripTopicSuffix(left);
+            parsedTitle = right;
+            return parsedArtist.Length >= 2 && parsedTitle.Length >= 2;
+        }
+
+        // Splits spaced double-title medleys ("TT / Shutdown", "A | B", "A // B") into two component titles.
+        public static bool TrySplitSlashTitle(string rawTitle, out string partA, out string partB)
+        {
+            partA = "";
+            partB = "";
+            string clean = CleanQueryTitle(rawTitle);
+            string[] seps = new[] { " // ", " / ", " | " };
+            foreach (string sep in seps)
+            {
+                int idx = clean.IndexOf(sep, StringComparison.Ordinal);
+                if (idx < 2 || idx + sep.Length >= clean.Length) continue;
+                // Only handle exact 2-part titles
+                if (clean.IndexOf(sep, idx + sep.Length, StringComparison.Ordinal) >= 0) return false;
+                string a = clean.Substring(0, idx).Trim();
+                string b = clean.Substring(idx + sep.Length).Trim();
+                if (a.Length >= 2 && b.Length >= 2)
+                {
+                    partA = a;
+                    partB = b;
+                    return true;
+                }
+            }
+            return false;
         }
 
         static HashSet<string> SignificantTokens(string normalized)
@@ -794,6 +852,8 @@ namespace AgyPet
                 if (detail.Length > 34) detail = detail.Substring(0, 33).TrimEnd() + "\u2026";
                 return "Source: Offline Pack \u00b7 " + detail;
             }
+            if (string.Equals(source, "lrclib-stitched", StringComparison.OrdinalIgnoreCase))
+                return "Source: Studio (LRCLIB \u00b7 Stitched) \u00b7 " + shortTitle;
             if (string.Equals(source, "lrclib", StringComparison.OrdinalIgnoreCase))
                 return "Source: Studio (LRCLIB) \u00b7 " + shortTitle;
             if (string.Equals(source, "none", StringComparison.OrdinalIgnoreCase))
@@ -964,17 +1024,60 @@ namespace AgyPet
             return false;
         }
 
-        // Parses a synced .lrc string into crisp 2-3 word edit-style cues evenly timed across each line's window.
-        public static LyricCue[] ParseLrcToEditCues(string lrcText, double durationSec = 0)
+        // Returns the next upcoming cue index & seconds until it starts relative to effectivePosSec.
+        public static void GetNextCueInfo(LyricCue[] cues, double effectivePosSec, double offsetMs, out int nextIndex, out double gapSec)
         {
-            if (string.IsNullOrWhiteSpace(lrcText)) return new LyricCue[0];
+            nextIndex = -1;
+            gapSec = double.PositiveInfinity;
+            if (cues == null || cues.Length == 0) return;
+            double adjusted = effectivePosSec - (offsetMs / 1000.0);
+            int lo = 0, hi = cues.Length - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + ((hi - lo) >> 1);
+                if (cues[mid].StartSec > adjusted)
+                {
+                    nextIndex = mid;
+                    hi = mid - 1;
+                }
+                else
+                {
+                    lo = mid + 1;
+                }
+            }
+            if (nextIndex >= 0)
+                gapSec = Math.Max(0.0, cues[nextIndex].StartSec - adjusted);
+        }
 
-            double lrcOffsetMs = 0.0;
+        // Returns seconds until the next cue starts relative to effectivePosSec (Infinity if no upcoming cue).
+        public static double GetGapToNextCueSec(LyricCue[] cues, double effectivePosSec, double offsetMs)
+        {
+            int nextIndex;
+            double gapSec;
+            GetNextCueInfo(cues, effectivePosSec, offsetMs, out nextIndex, out gapSec);
+            return gapSec;
+        }
+
+        static bool IsCreditLine(string text, double timestampSec)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return true;
+            if (AlwaysCreditRegex.IsMatch(text)) return true;
+            if (timestampSec <= 15.0 && IntroCreditRegex.IsMatch(text)) return true;
+            return false;
+        }
+
+        static List<KeyValuePair<double, string>> ParseRawLrcEntries(string lrcText, bool filterCredits)
+        {
             var rawLines = new List<KeyValuePair<double, string>>();
+            if (string.IsNullOrWhiteSpace(lrcText)) return rawLines;
+
             string[] lines = lrcText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
 
-            foreach (string rawLine in lines)
+            // Pass 1: resolve [offset:...] globally so it applies regardless of position in the file.
+            double lrcOffsetMs = 0.0;
+            for (int i = 0; i < lines.Length; i++)
             {
+                string rawLine = lines[i];
                 if (string.IsNullOrWhiteSpace(rawLine)) continue;
                 var om = LrcOffsetRegex.Match(rawLine);
                 if (om.Success)
@@ -982,14 +1085,23 @@ namespace AgyPet
                     double parsed;
                     if (double.TryParse(om.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
                         lrcOffsetMs = parsed;
-                    continue;
                 }
+            }
+
+            // Pass 2: parse timestamps, strip inline <mm:ss.xx> enhanced-LRC tags, and optionally filter intro credits.
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string rawLine = lines[i];
+                if (string.IsNullOrWhiteSpace(rawLine)) continue;
+                if (LrcOffsetRegex.IsMatch(rawLine)) continue;
 
                 var matches = LrcTagRegex.Matches(rawLine);
                 if (matches.Count == 0) continue;
 
                 int textStart = matches[matches.Count - 1].Index + matches[matches.Count - 1].Length;
-                string lyric = rawLine.Substring(textStart).Trim();
+                string lyric = rawLine.Substring(textStart);
+                lyric = InlineLrcTagRegex.Replace(lyric, "");
+                lyric = MultiSpaceRegex.Replace(lyric, " ").Trim();
                 lyric = lyric.Trim('\u266A', '\u266B', ' ', '\t');
                 if (lyric.Length == 0) continue;
 
@@ -1005,12 +1117,20 @@ namespace AgyPet
                         frac = f.Length == 1 ? fv / 10.0 : (f.Length == 2 ? fv / 100.0 : fv / 1000.0);
                     }
                     double ts = Math.Max(0.0, mm * 60.0 + ss + frac - (lrcOffsetMs / 1000.0));
+                    if (filterCredits && IsCreditLine(lyric, ts)) continue;
                     rawLines.Add(new KeyValuePair<double, string>(ts, lyric));
                 }
             }
 
-            if (rawLines.Count == 0) return new LyricCue[0];
             rawLines.Sort((a, b) => a.Key.CompareTo(b.Key));
+            return rawLines;
+        }
+
+        // Parses a synced .lrc string into crisp 2-3 word edit-style cues evenly timed across each line's window.
+        public static LyricCue[] ParseLrcToEditCues(string lrcText, double durationSec = 0)
+        {
+            List<KeyValuePair<double, string>> rawLines = ParseRawLrcEntries(lrcText, true);
+            if (rawLines.Count == 0) return new LyricCue[0];
 
             var cues = new List<LyricCue>();
             for (int i = 0; i < rawLines.Count; i++)
@@ -1020,8 +1140,8 @@ namespace AgyPet
                     ? rawLines[i + 1].Key
                     : (durationSec > start + 0.5 ? Math.Min(durationSec, start + 4.5) : start + 3.6);
                 double window = nextStart - start;
-                if (window < 0.25) window = 0.25;
-                // Cap single line duration so long instrumental breaks show musical notes instead of frozen text
+                if (window < 0.05) window = 0.05;
+                // Cap single line duration so long instrumental breaks show musical notes instead of frozen text.
                 if (window > 5.0) window = 4.6;
 
                 List<string> chunks = SplitIntoEditChunks(rawLines[i].Value, 3);
@@ -1036,11 +1156,12 @@ namespace AgyPet
                 }
 
                 double cursor = start;
+                double lineEnd = start + window;
                 for (int c = 0; c < chunks.Count; c++)
                 {
                     double dur = window * (weights[c] / totalWeight);
-                    double end = (c == chunks.Count - 1) ? (start + window - 0.03) : (cursor + dur - 0.02);
-                    if (end <= cursor + 0.12) end = cursor + 0.12;
+                    double end = (c == chunks.Count - 1) ? lineEnd : (cursor + dur);
+                    if (end < cursor) end = cursor;
                     string rawChunk = chunks[c];
                     bool hasDeva = ContainsDevanagari(rawChunk);
                     cues.Add(new LyricCue
@@ -1054,7 +1175,28 @@ namespace AgyPet
                     cursor += dur;
                 }
             }
-            return cues.ToArray();
+
+            // Sort stably by StartSec, clamp EndSec <= next.StartSec, and drop zero/negative-duration cues
+            // so binary searches (FindActiveCue / GetNextCueInfo) always see strictly valid, monotonic intervals.
+            var indexed = new KeyValuePair<int, LyricCue>[cues.Count];
+            for (int i = 0; i < cues.Count; i++)
+                indexed[i] = new KeyValuePair<int, LyricCue>(i, cues[i]);
+            Array.Sort(indexed, (a, b) =>
+            {
+                int cmp = a.Value.StartSec.CompareTo(b.Value.StartSec);
+                return cmp != 0 ? cmp : a.Key.CompareTo(b.Key);
+            });
+
+            var clean = new List<LyricCue>(indexed.Length);
+            for (int i = 0; i < indexed.Length; i++)
+            {
+                LyricCue c = indexed[i].Value;
+                if (i + 1 < indexed.Length && c.EndSec > indexed[i + 1].Value.StartSec)
+                    c.EndSec = indexed[i + 1].Value.StartSec;
+                if (c.EndSec > c.StartSec)
+                    clean.Add(c);
+            }
+            return clean.ToArray();
         }
 
         public static List<string> SplitIntoEditChunks(string line, int maxWords = 3)
@@ -1092,65 +1234,161 @@ namespace AgyPet
             return result;
         }
 
-        // Rejects clearly broken/incomplete synced LRCs (e.g. a 7-line upload for a 4-minute track).
+        static bool IsInstrumental(IDictionary<string, object> d)
+        {
+            object v;
+            if (d == null || !d.TryGetValue("instrumental", out v) || v == null) return false;
+            if (v is bool) return (bool)v;
+            string s = v as string;
+            return s != null && string.Equals(s.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Rejects clearly broken/incomplete synced LRCs (sparse lines, credit-padded counts,
+        // timestamp collisions, and tail-dropout uploads like 366s tracks ending at 106.5s).
         public static bool IsSparseOrBrokenLrc(string lrcText, double durationSec)
         {
             if (string.IsNullOrWhiteSpace(lrcText)) return true;
+            List<KeyValuePair<double, string>> entries = ParseRawLrcEntries(lrcText, true);
+            if (entries.Count == 0) return true;
             if (durationSec < 60.0) return false;
 
-            int lyricLines = 0;
-            string[] lines = lrcText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-            for (int i = 0; i < lines.Length; i++)
-            {
-                string rawLine = lines[i];
-                if (string.IsNullOrWhiteSpace(rawLine)) continue;
-                var matches = LrcTagRegex.Matches(rawLine);
-                if (matches.Count == 0) continue;
-                int textStart = matches[matches.Count - 1].Index + matches[matches.Count - 1].Length;
-                string lyric = rawLine.Substring(textStart).Trim().Trim('\u266A', '\u266B', ' ', '\t');
-                if (lyric.Length > 0) lyricLines += matches.Count;
-            }
-
+            int lyricLines = entries.Count;
             if (lyricLines < 10) return true;
             double linesPerMin = (lyricLines * 60.0) / durationSec;
-            return linesPerMin < 5.0;
+            if (linesPerMin < 5.0) return true;
+
+            // Reject broken timestamp collisions (> 30% zero-delta consecutive lines)
+            int zeroDeltaCount = 0;
+            for (int i = 1; i < entries.Count; i++)
+            {
+                if (Math.Abs(entries[i].Key - entries[i - 1].Key) < 0.001)
+                    zeroDeltaCount++;
+            }
+            if (zeroDeltaCount * 100 > lyricLines * 30) return true;
+
+            // Reject tail-dropout / partial uploads on full-length tracks
+            if (durationSec >= 90.0)
+            {
+                double firstTs = entries[0].Key;
+                double lastTs = entries[entries.Count - 1].Key;
+                if (lastTs < durationSec * 0.48) return true;
+                if ((lastTs - firstTs) < durationSec * 0.40) return true;
+            }
+
+            return false;
         }
 
-        // Chooses the best synced lyrics entry from a LRCLIB /api/search JSON array.
-        public static string SelectBestLrclibSynced(string jsonArray, string targetTitle, string targetArtist, double targetDurationSec, out string matchedMeta, bool rejectSparse = false)
+        // Unified strict validator applied identically across /api/get, /api/search, and stitcher candidates.
+        public static bool IsValidSyncedCandidate(string syncedLrc, bool instrumental, double hitDurationSec, double targetDurationSec, bool rejectSparse = true)
         {
+            if (instrumental) return false;
+            if (string.IsNullOrWhiteSpace(syncedLrc)) return false;
+
+            if (targetDurationSec >= 15.0 && hitDurationSec > 10.0)
+            {
+                if (Math.Abs(hitDurationSec - targetDurationSec) > 15.0)
+                    return false;
+            }
+
+            double validateDur = targetDurationSec >= 15.0 ? targetDurationSec : hitDurationSec;
+            if (rejectSparse && IsSparseOrBrokenLrc(syncedLrc, validateDur))
+                return false;
+
+            return true;
+        }
+
+        public static bool ValidateLrclibGetJson(string jsonBody, double targetDurationSec, out string syncedLyrics, out string matchedMeta, out double hitDurationSec)
+        {
+            syncedLyrics = null;
             matchedMeta = "";
-            if (string.IsNullOrWhiteSpace(jsonArray)) return null;
+            hitDurationSec = 0.0;
+            if (string.IsNullOrWhiteSpace(jsonBody)) return false;
+
+            var obj = Json.ParseObject(jsonBody);
+            if (obj == null) return false;
+
+            bool instrumental = IsInstrumental(obj);
+            string s = Json.Str(obj, "syncedLyrics");
+            double parsedDur = ReadDouble(obj, "duration", 0.0);
+            hitDurationSec = parsedDur > 10.0 ? parsedDur : targetDurationSec;
+
+            if (!IsValidSyncedCandidate(s, instrumental, parsedDur, targetDurationSec, true))
+                return false;
+
+            syncedLyrics = s;
+            string tn = Json.Str(obj, "trackName");
+            string an = Json.Str(obj, "artistName");
+            matchedMeta = (tn + (string.IsNullOrEmpty(an) ? "" : " - " + an)).Trim();
+            return true;
+        }
+
+        sealed class LrclibCandidate
+        {
+            public long Id;
+            public string Synced;
+            public string TrackName;
+            public string ArtistName;
+            public double DurationSec;
+            public int Score;
+            public int LineCount;
+        }
+
+        static long ReadLong(IDictionary<string, object> d, string key, long fallback)
+        {
+            object v;
+            if (d == null || !d.TryGetValue(key, out v) || v == null) return fallback;
+            try { return Convert.ToInt64(v, CultureInfo.InvariantCulture); }
+            catch { return fallback; }
+        }
+
+        static List<LrclibCandidate> ScoreLrclibCandidates(
+            string jsonArray,
+            string targetTitle,
+            string targetArtist,
+            double targetDurationSec,
+            bool enforceTargetDurationGate,
+            bool rejectSparse)
+        {
+            var list = new List<LrclibCandidate>();
+            if (string.IsNullOrWhiteSpace(jsonArray)) return list;
             object parsed = Json.Parse(jsonArray);
             var arr = parsed as System.Collections.IEnumerable;
-            if (arr == null || parsed is string) return null;
+            if (arr == null || parsed is string) return list;
 
             string normTitle = NormalizeTitle(targetTitle);
             string normArtist = NormalizeTitle(StripTopicSuffix(targetArtist));
             var titleTokens = SignificantTokens(normTitle);
-
-            string bestSynced = null;
-            int bestScore = 0;
-            string bestMeta = "";
+            bool hasKnownArtist = normArtist.Length >= 2 && !IsLikelyGenericChannel(targetArtist);
 
             foreach (object item in arr)
             {
                 var d = item as IDictionary<string, object>;
                 if (d == null) continue;
+                if (IsInstrumental(d)) continue;
                 string synced = Json.Str(d, "syncedLyrics");
                 if (string.IsNullOrWhiteSpace(synced)) continue;
 
                 string trackName = Json.Str(d, "trackName");
                 string artistName = Json.Str(d, "artistName");
-                double dur = ReadDouble(d, "duration", 0);
-                if (rejectSparse && IsSparseOrBrokenLrc(synced, dur > 10 ? dur : targetDurationSec)) continue;
+                double dur = ReadDouble(d, "duration", 0.0);
+
+                if (enforceTargetDurationGate)
+                {
+                    if (!IsValidSyncedCandidate(synced, false, dur, targetDurationSec, rejectSparse))
+                        continue;
+                }
+                else
+                {
+                    if (rejectSparse && IsSparseOrBrokenLrc(synced, dur))
+                        continue;
+                }
 
                 string nTrack = NormalizeTitle(trackName);
-                string nArtist = NormalizeTitle(artistName);
+                string nArtist = NormalizeTitle(StripTopicSuffix(artistName));
 
                 int score = 0;
                 if (nTrack.Length > 0 && nTrack == normTitle) score += 1000;
-                else if (nTrack.Length >= 3 && (normTitle.Contains(nTrack) || nTrack.Contains(normTitle))) score += 550;
+                else if (nTrack.Length >= 3 && (ContainsPhrase(normTitle, nTrack) || ContainsPhrase(nTrack, normTitle))) score += 550;
                 else
                 {
                     var candTokens = SignificantTokens(nTrack);
@@ -1163,12 +1401,11 @@ namespace AgyPet
 
                 if (score < 250) continue;
 
-                bool hasKnownArtist = normArtist.Length >= 2 && !IsLikelyGenericChannel(targetArtist);
                 if (hasKnownArtist)
                 {
                     bool artistMatched = false;
                     if (nArtist == normArtist) { score += 450; artistMatched = true; }
-                    else if (nArtist.Contains(normArtist) || normArtist.Contains(nArtist)) { score += 250; artistMatched = true; }
+                    else if (ContainsPhrase(nArtist, normArtist) || ContainsPhrase(normArtist, nArtist)) { score += 250; artistMatched = true; }
                     else
                     {
                         var targetArtistToks = SignificantTokens(normArtist);
@@ -1188,25 +1425,159 @@ namespace AgyPet
                     if (titleTokens.Count < 2) continue;
                 }
 
-                if (targetDurationSec > 10 && dur > 10)
+                if (enforceTargetDurationGate && targetDurationSec > 10.0 && dur > 10.0)
                 {
                     double diff = Math.Abs(targetDurationSec - dur);
                     if (diff <= 3.0) score += 350;
                     else if (diff <= 8.0) score += 200;
-                    else if (diff <= 20.0) score += 50;
-                    else if (diff > 45.0) score -= 500;
+                    else if (diff <= 15.0) score += 50;
                 }
 
-                if (score > bestScore && score >= 500)
+                if (score >= 500)
                 {
-                    bestScore = score;
-                    bestSynced = synced;
-                    bestMeta = (trackName + (string.IsNullOrEmpty(artistName) ? "" : " - " + artistName)).Trim();
+                    list.Add(new LrclibCandidate
+                    {
+                        Id = ReadLong(d, "id", 0),
+                        Synced = synced,
+                        TrackName = trackName,
+                        ArtistName = artistName,
+                        DurationSec = dur,
+                        Score = score,
+                        LineCount = ParseRawLrcEntries(synced, true).Count,
+                    });
                 }
             }
 
-            matchedMeta = bestMeta;
-            return bestSynced;
+            return list;
+        }
+
+        // Chooses the best synced lyrics entry from a LRCLIB /api/search JSON array.
+        public static string SelectBestLrclibSynced(string jsonArray, string targetTitle, string targetArtist, double targetDurationSec, out string matchedMeta, bool rejectSparse = false)
+        {
+            matchedMeta = "";
+            List<LrclibCandidate> candidates = ScoreLrclibCandidates(
+                jsonArray, targetTitle, targetArtist, targetDurationSec, true, rejectSparse);
+            LrclibCandidate best = null;
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                var c = candidates[i];
+                if (best == null || c.Score > best.Score || (c.Score == best.Score && c.LineCount > best.LineCount))
+                    best = c;
+            }
+            if (best == null) return null;
+            matchedMeta = (best.TrackName + (string.IsNullOrEmpty(best.ArtistName) ? "" : " - " + best.ArtistName)).Trim();
+            return best.Synced;
+        }
+
+        // Stitches two component songs back-to-back for "A / B" medleys when |(durA + durB) - targetDurationSec| <= 6s.
+        public static bool TrySelectStitchedMedley(
+            string jsonArrayA,
+            string jsonArrayB,
+            string partA,
+            string partB,
+            string targetArtist,
+            double targetDurationSec,
+            out LyricCue[] stitchedCues,
+            out string matchedMeta)
+        {
+            stitchedCues = null;
+            matchedMeta = "";
+            if (targetDurationSec < 90.0) return false;
+            if (string.IsNullOrWhiteSpace(partA) || string.IsNullOrWhiteSpace(partB)) return false;
+
+            string normArtist = NormalizeTitle(StripTopicSuffix(targetArtist));
+            bool hasKnownArtist = normArtist.Length >= 2 && !IsLikelyGenericChannel(targetArtist);
+
+            List<LrclibCandidate> candsA = ScoreLrclibCandidates(jsonArrayA, partA, targetArtist, 0.0, false, true);
+            List<LrclibCandidate> candsB = ScoreLrclibCandidates(jsonArrayB, partB, targetArtist, 0.0, false, true);
+
+            LrclibCandidate bestA = null;
+            LrclibCandidate bestB = null;
+            int bestScore = int.MinValue;
+            double bestDiff = double.MaxValue;
+            int bestLines = -1;
+
+            for (int i = 0; i < candsA.Count; i++)
+            {
+                var a = candsA[i];
+                if (a.DurationSec < 30.0 || a.DurationSec >= targetDurationSec - 25.0) continue;
+                string normTrackA = NormalizeTitle(a.TrackName);
+                string normArtA = NormalizeTitle(StripTopicSuffix(a.ArtistName));
+                string syncA = a.Synced.Trim();
+
+                for (int j = 0; j < candsB.Count; j++)
+                {
+                    var b = candsB[j];
+                    if (b.DurationSec < 30.0) continue;
+
+                    // Reject self/duplicate track stitching
+                    if (a.Id > 0 && a.Id == b.Id) continue;
+                    if (string.Equals(syncA, b.Synced.Trim(), StringComparison.Ordinal)) continue;
+                    if (normTrackA == NormalizeTitle(b.TrackName) &&
+                        normArtA == NormalizeTitle(StripTopicSuffix(b.ArtistName)) &&
+                        Math.Abs(a.DurationSec - b.DurationSec) < 2.0)
+                    {
+                        continue;
+                    }
+
+                    // Without a known target artist, require A and B artists to match so we never stitch unrelated tracks.
+                    if (!hasKnownArtist && !ArtistsMatch(a.ArtistName, b.ArtistName))
+                        continue;
+
+                    double diff = Math.Abs((a.DurationSec + b.DurationSec) - targetDurationSec);
+                    if (diff > 6.0) continue;
+
+                    int totalScore = a.Score + b.Score;
+                    int totalLines = a.LineCount + b.LineCount;
+                    bool better = (bestA == null) ||
+                                  (totalScore > bestScore) ||
+                                  (totalScore == bestScore && diff < bestDiff - 0.1) ||
+                                  (totalScore == bestScore && Math.Abs(diff - bestDiff) <= 0.1 && totalLines > bestLines);
+                    if (better)
+                    {
+                        bestA = a;
+                        bestB = b;
+                        bestScore = totalScore;
+                        bestDiff = diff;
+                        bestLines = totalLines;
+                    }
+                }
+            }
+
+            if (bestA == null || bestB == null) return false;
+
+            LyricCue[] cuesA = ParseLrcToEditCues(bestA.Synced, bestA.DurationSec);
+            LyricCue[] cuesB = ParseLrcToEditCues(bestB.Synced, bestB.DurationSec);
+            if (cuesA.Length == 0 || cuesB.Length == 0) return false;
+
+            // Tight back-to-back anchor (offsetB = bestA.DurationSec): only stitch within +-6.0s so we never
+            // guess split interlude/outro padding on heavily padded YouTube uploads.
+            double offsetB = bestA.DurationSec;
+            var merged = new List<LyricCue>(cuesA.Length + cuesB.Length);
+            merged.AddRange(cuesA);
+            for (int i = 0; i < cuesB.Length; i++)
+            {
+                LyricCue c = cuesB[i];
+                c.StartSec = Math.Round(c.StartSec + offsetB, 3);
+                c.EndSec = Math.Round(c.EndSec + offsetB, 3);
+                merged.Add(c);
+            }
+            merged.Sort((x, y) => x.StartSec.CompareTo(y.StartSec));
+            var clean = new List<LyricCue>(merged.Count);
+            for (int i = 0; i < merged.Count; i++)
+            {
+                LyricCue c = merged[i];
+                if (i + 1 < merged.Count && c.EndSec > merged[i + 1].StartSec)
+                    c.EndSec = merged[i + 1].StartSec;
+                if (c.EndSec > c.StartSec)
+                    clean.Add(c);
+            }
+            if (clean.Count == 0) return false;
+
+            stitchedCues = clean.ToArray();
+            string artist = !string.IsNullOrEmpty(bestA.ArtistName) ? bestA.ArtistName : bestB.ArtistName;
+            matchedMeta = (bestA.TrackName + " + " + bestB.TrackName + (string.IsNullOrEmpty(artist) ? "" : " - " + artist)).Trim();
+            return true;
         }
     }
 }

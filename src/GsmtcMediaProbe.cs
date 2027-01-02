@@ -14,7 +14,8 @@ namespace AgyPet
 #if HAS_WINRT_GSMTC
         GlobalSystemMediaTransportControlsSessionManager manager;
         DateTime nextInitAttemptUtc = DateTime.MinValue;
-        string cachedPropsKey = "";
+        string cachedAppId = "";
+        double cachedPropsDurSec;
         string cachedTitle = "";
         string cachedArtist = "";
         string cachedAlbum = "";
@@ -71,6 +72,7 @@ namespace AgyPet
                 GlobalSystemMediaTransportControlsSession best = null;
                 GlobalSystemMediaTransportControlsSessionPlaybackStatus bestStatus =
                     GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed;
+                double bestPlaybackRate = 1.0;
                 int bestScore = -1;
 
                 if (sessions != null && sessions.Count > 0)
@@ -95,6 +97,7 @@ namespace AgyPet
                             bestScore = score;
                             best = s;
                             bestStatus = status;
+                            bestPlaybackRate = ReadPlaybackRate(pb);
                         }
                     }
                 }
@@ -103,11 +106,13 @@ namespace AgyPet
                     best = current;
                     var pb = current.GetPlaybackInfo();
                     bestStatus = pb != null ? pb.PlaybackStatus : GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed;
+                    bestPlaybackRate = ReadPlaybackRate(pb);
                 }
 
                 if (best == null)
                 {
-                    cachedPropsKey = "";
+                    cachedAppId = "";
+                    cachedPropsDurSec = 0.0;
                     return snap;
                 }
 
@@ -116,10 +121,14 @@ namespace AgyPet
                 bool isPlaying = bestStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
 
                 double durSec = tl != null ? Math.Max(0.0, (tl.EndTime - tl.StartTime).TotalSeconds) : 0.0;
-                string keyHint = appId + "|" + Math.Round(durSec, 0);
-                bool needProps = keyHint != cachedPropsKey ||
+                double elapsedMs = (DateTime.UtcNow - cachedPropsUtc).TotalMilliseconds;
+                bool appChanged = !string.Equals(appId, cachedAppId, StringComparison.OrdinalIgnoreCase);
+                bool largeDurJump = cachedPropsDurSec > 0.0 && durSec > 0.0 && Math.Abs(durSec - cachedPropsDurSec) >= 5.0;
+                // Avoid live-stream 1s duration ticks bypassing the 1200ms metadata throttle.
+                bool needProps = appChanged ||
                                  string.IsNullOrEmpty(cachedTitle) ||
-                                 (DateTime.UtcNow - cachedPropsUtc).TotalMilliseconds >= 1200;
+                                 (largeDurJump && elapsedMs >= 400.0) ||
+                                 elapsedMs >= 1200.0;
 
                 if (needProps)
                 {
@@ -131,7 +140,8 @@ namespace AgyPet
                             cachedTitle = pt.Result.Title ?? "";
                             cachedArtist = pt.Result.Artist ?? "";
                             cachedAlbum = pt.Result.AlbumTitle ?? "";
-                            cachedPropsKey = keyHint;
+                            cachedAppId = appId;
+                            cachedPropsDurSec = durSec;
                             cachedPropsUtc = DateTime.UtcNow;
                         }
                     }
@@ -148,6 +158,7 @@ namespace AgyPet
                 snap.Album = cachedAlbum ?? "";
                 snap.PositionSec = rawPos;
                 snap.DurationSec = durSec;
+                snap.PlaybackRate = bestPlaybackRate;
                 snap.LastUpdatedUtc = lastUpd;
                 snap.CapturedUtc = DateTime.UtcNow;
                 return snap;
@@ -156,6 +167,21 @@ namespace AgyPet
             {
                 manager = null;
                 return snap;
+            }
+        }
+
+        static double ReadPlaybackRate(GlobalSystemMediaTransportControlsSessionPlaybackInfo pb)
+        {
+            if (pb == null) return 1.0;
+            try
+            {
+                double? rate = pb.PlaybackRate;
+                if (!rate.HasValue) return 1.0;
+                return LyricsEngine.ClampPlaybackRate(rate.Value);
+            }
+            catch
+            {
+                return 1.0;
             }
         }
 #else

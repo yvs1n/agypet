@@ -71,15 +71,31 @@ namespace AgyPet
         static readonly FontFamily DevanagariFont = new FontFamily("Nirmala UI");
         static readonly Brush MangaWhite = FrozenRgb(0xFF, 0xFF, 0xFF);
         static readonly Brush MangaInk = FrozenRgb(0x0D, 0x0F, 0x14);
+        static readonly System.Windows.Media.Effects.DropShadowEffect NormalLyricShadow = CreateFrozenShadow(3.0, 0.95);
+        static readonly System.Windows.Media.Effects.DropShadowEffect DropLyricShadow = CreateFrozenShadow(4.2, 1.0);
+        static readonly Geometry TailFillLeftGeo = FrozenGeometry("M 2,-4 L 16,-4 L 13,0 L 0,10 L 4,0 Z");
+        static readonly Geometry TailStrokeLeftGeo = FrozenGeometry("M 4,0 L 0,10 L 13,0");
+        static readonly Geometry TailFillRightGeo = FrozenGeometry("M 0,-4 L 14,-4 L 12,0 L 16,10 L 3,0 Z");
+        static readonly Geometry TailStrokeRightGeo = FrozenGeometry("M 3,0 L 16,10 L 12,0");
+        static readonly Geometry DropBurstGeo = FrozenGeometry("M 0,10 L 3,0 M 9,11 L 15,2 M 14,16 L 23,12");
         bool isLyricOpen;
         bool lyricPlacedRight = true;
         bool lastLyricTailRight = true;
+        double lastLyricTailStroke = -1.0;
         bool lastLyricWasDrop;
         bool lyricNeedsMeasure = true;
         double lastLyricMeasuredW = 90.0;
         double lastLyricMeasuredH = 52.0;
+        double lastLyricAnchorLeft = double.NaN;
+        double lastLyricAnchorTop = double.NaN;
+        double lastLyricAnchorPx = double.NaN;
+        bool lastLyricAnchorCap;
+        double lastLyricActualW = double.NaN;
+        double lastLyricActualH = double.NaN;
+        Rect lastLyricWorkArea = Rect.Empty;
         DateTime liveDropAnimStartUtc = DateTime.MinValue;
         int lastLyricCueIndex = -1;
+        int lastLyricFreshCueIndex = -1;
         string lastLyricTrackKey = "";
         string lastLyricDisplayText = "";
         string lastLyricStyleKey = "";
@@ -439,14 +455,7 @@ namespace AgyPet
                 Padding = new Thickness(12, 6, 12, 7),
                 SnapsToDevicePixels = true,
                 Child = lyricText,
-                Effect = new System.Windows.Media.Effects.DropShadowEffect
-                {
-                    BlurRadius = 0,
-                    ShadowDepth = 3.0,
-                    Direction = 315,
-                    Color = Color.FromRgb(0x0D, 0x0F, 0x14),
-                    Opacity = 0.95,
-                },
+                Effect = NormalLyricShadow,
                 IsHitTestVisible = false,
             };
             Panel.SetZIndex(lyricCard, 1);
@@ -466,12 +475,11 @@ namespace AgyPet
             Panel.SetZIndex(lyricTailHost, 3);
 
             // Classic manga shout speed ticks with crisp white sticker halo so they pop on dark & light apps
-            var burstGeo = Geometry.Parse("M 0,10 L 3,0 M 9,11 L 15,2 M 14,16 L 23,12");
             lyricDropBurstBg.Stroke = MangaWhite;
             lyricDropBurstBg.StrokeThickness = 4.8;
             lyricDropBurstBg.StrokeStartLineCap = PenLineCap.Round;
             lyricDropBurstBg.StrokeEndLineCap = PenLineCap.Round;
-            lyricDropBurstBg.Data = burstGeo;
+            lyricDropBurstBg.Data = DropBurstGeo;
             lyricDropBurstBg.HorizontalAlignment = HorizontalAlignment.Right;
             lyricDropBurstBg.VerticalAlignment = VerticalAlignment.Top;
             lyricDropBurstBg.Margin = new Thickness(0, -14, -14, 0);
@@ -482,7 +490,7 @@ namespace AgyPet
             lyricDropBurst.StrokeThickness = 2.2;
             lyricDropBurst.StrokeStartLineCap = PenLineCap.Round;
             lyricDropBurst.StrokeEndLineCap = PenLineCap.Round;
-            lyricDropBurst.Data = burstGeo;
+            lyricDropBurst.Data = DropBurstGeo;
             lyricDropBurst.HorizontalAlignment = HorizontalAlignment.Right;
             lyricDropBurst.VerticalAlignment = VerticalAlignment.Top;
             lyricDropBurst.Margin = new Thickness(0, -14, -14, 0);
@@ -1143,27 +1151,52 @@ namespace AgyPet
             return lyricsService.GetStatusSummary();
         }
 
+        static System.Windows.Media.Effects.DropShadowEffect CreateFrozenShadow(double depth, double opacity)
+        {
+            var eff = new System.Windows.Media.Effects.DropShadowEffect
+            {
+                BlurRadius = 0,
+                ShadowDepth = depth,
+                Direction = 315,
+                Color = Color.FromRgb(0x0D, 0x0F, 0x14),
+                Opacity = opacity,
+            };
+            if (eff.CanFreeze) eff.Freeze();
+            return eff;
+        }
+
+        static Geometry FrozenGeometry(string pathData)
+        {
+            var g = Geometry.Parse(pathData);
+            if (g != null && g.CanFreeze) g.Freeze();
+            return g;
+        }
+
         void UpdateMangaTailGeometry(bool tailOnLeftSide, double strokeThickness)
         {
+            if (lyricTailFill.Data != null && lastLyricTailRight == tailOnLeftSide && Math.Abs(lastLyricTailStroke - strokeThickness) < 0.01)
+                return;
+
             // tailOnLeftSide == true when bubble sits on viewer's right (mascot's left): tail points down-left to mouth.
             lyricTailStroke.StrokeThickness = strokeThickness;
             if (tailOnLeftSide)
             {
                 lyricTailHost.HorizontalAlignment = HorizontalAlignment.Left;
                 lyricTailHost.Margin = new Thickness(10, 0, 0, -9);
-                lyricTailFill.Data = Geometry.Parse("M 2,-4 L 16,-4 L 13,0 L 0,10 L 4,0 Z");
-                lyricTailStroke.Data = Geometry.Parse("M 4,0 L 0,10 L 13,0");
+                lyricTailFill.Data = TailFillLeftGeo;
+                lyricTailStroke.Data = TailStrokeLeftGeo;
                 lyricShell.RenderTransformOrigin = new Point(0.15, 0.88);
             }
             else
             {
                 lyricTailHost.HorizontalAlignment = HorizontalAlignment.Right;
                 lyricTailHost.Margin = new Thickness(0, 0, 10, -9);
-                lyricTailFill.Data = Geometry.Parse("M 0,-4 L 14,-4 L 12,0 L 16,10 L 3,0 Z");
-                lyricTailStroke.Data = Geometry.Parse("M 3,0 L 16,10 L 12,0");
+                lyricTailFill.Data = TailFillRightGeo;
+                lyricTailStroke.Data = TailStrokeRightGeo;
                 lyricShell.RenderTransformOrigin = new Point(0.85, 0.88);
             }
             lastLyricTailRight = tailOnLeftSide;
+            lastLyricTailStroke = strokeThickness;
         }
 
         void HideLyricsOverlay()
@@ -1171,10 +1204,18 @@ namespace AgyPet
             bool changed = isLyricOpen || lastLyricCueIndex != -1;
             isLyricOpen = false;
             lastLyricCueIndex = -1;
+            lastLyricFreshCueIndex = -1;
             lastLyricTrackKey = "";
             lastLyricDisplayText = "";
             lastLyricWasDrop = false;
+            liveDropAnimStartUtc = DateTime.MinValue;
             lyricNeedsMeasure = true;
+            lastLyricAnchorLeft = double.NaN;
+            lastLyricAnchorTop = double.NaN;
+            lastLyricAnchorPx = double.NaN;
+            lastLyricActualW = double.NaN;
+            lastLyricActualH = double.NaN;
+            lastLyricWorkArea = Rect.Empty;
             if (lyricWindow != null && lyricWindow.IsVisible)
                 lyricWindow.Hide();
             if (mascot != null && mascot.SuppressMusicNotes)
@@ -1183,12 +1224,58 @@ namespace AgyPet
                 mascot.RefreshVisuals();
         }
 
+        Rect GetCurrentWorkAreaDip()
+        {
+            Rect work = SystemParameters.WorkArea;
+            try
+            {
+                double dpiX, dpiY;
+                GetDpiScale(out dpiX, out dpiY);
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    var scr = System.Windows.Forms.Screen.FromHandle(hwnd);
+                    if (scr != null)
+                    {
+                        work = new Rect(
+                            scr.WorkingArea.Left / dpiX,
+                            scr.WorkingArea.Top / dpiY,
+                            scr.WorkingArea.Width / dpiX,
+                            scr.WorkingArea.Height / dpiY);
+                    }
+                }
+            }
+            catch { }
+            return work;
+        }
+
         void UpdateLyricWindowPosition(bool forceMeasure = false)
         {
             if (lyricWindow == null || !isLyricOpen) return;
-            Rect work = SystemParameters.WorkArea;
-            double spriteW = 11.0 * ActivePixelSize;
-            double spriteH = 9.0 * ActivePixelSize;
+
+            Rect work = GetCurrentWorkAreaDip();
+            bool workAreaChanged = lastLyricWorkArea.IsEmpty ||
+                                   Math.Abs(work.Left - lastLyricWorkArea.Left) > 0.5 ||
+                                   Math.Abs(work.Top - lastLyricWorkArea.Top) > 0.5 ||
+                                   Math.Abs(work.Width - lastLyricWorkArea.Width) > 0.5 ||
+                                   Math.Abs(work.Height - lastLyricWorkArea.Height) > 0.5;
+
+            double curPx = ActivePixelSize;
+            double curW = lyricWindow.ActualWidth;
+            double curH = lyricWindow.ActualHeight;
+            if (!forceMeasure && !lyricNeedsMeasure && !workAreaChanged &&
+                !double.IsNaN(lastLyricAnchorLeft) &&
+                Math.Abs(Left - lastLyricAnchorLeft) <= 0.25 &&
+                Math.Abs(Top - lastLyricAnchorTop) <= 0.25 &&
+                Math.Abs(curPx - lastLyricAnchorPx) <= 0.02 &&
+                settings.NewYearsCap == lastLyricAnchorCap &&
+                Math.Abs(curW - lastLyricActualW) <= 0.5 &&
+                Math.Abs(curH - lastLyricActualH) <= 0.5)
+            {
+                return;
+            }
+            double spriteW = 11.0 * curPx;
+            double spriteH = 9.0 * curPx;
             double padX = StagePadX;
             double padY = StagePadY;
             if (mascot != null && mascot.IsLoaded)
@@ -1202,23 +1289,23 @@ namespace AgyPet
                 catch { }
             }
 
-            if (forceMeasure || lyricNeedsMeasure || lyricWindow.ActualWidth <= 10)
+            if (forceMeasure || lyricNeedsMeasure || curW <= 10)
             {
                 lyricShell.Measure(new Size(340, 130));
                 lastLyricMeasuredW = Math.Max(90.0, lyricShell.DesiredSize.Width);
                 lastLyricMeasuredH = Math.Max(52.0, lyricShell.DesiredSize.Height);
                 lyricNeedsMeasure = false;
             }
-            double lw = lyricWindow.ActualWidth > 10 ? lyricWindow.ActualWidth : lastLyricMeasuredW;
-            double lh = lyricWindow.ActualHeight > 10 ? lyricWindow.ActualHeight : lastLyricMeasuredH;
+            double lw = curW > 10 ? curW : lastLyricMeasuredW;
+            double lh = curH > 10 ? curH : lastLyricMeasuredH;
 
             double mascotLeft = Left + padX;
             double mascotRight = mascotLeft + spriteW;
+            double mascotBottom = Top + padY + spriteH;
             double mascotMouthY = Top + padY + spriteH * 0.42;
 
             // Always keep manga speech bubble locked on viewer's right (mascot's left) — zero left/right flipping.
-            // If clamped against the right monitor edge, lift cleanly above his head so text stays 100% readable
-            // without covering his eyes or jumping across sides.
+            // If clamped against the right monitor edge or bottom-right player bar, lift cleanly above head/bar.
             lyricPlacedRight = true;
             if (!lastLyricTailRight)
                 UpdateMangaTailGeometry(true, lastLyricWasDrop ? 2.8 : 2.0);
@@ -1227,19 +1314,38 @@ namespace AgyPet
             double x = Math.Max(work.Left - 8.0, Math.Min(work.Right - lw + 8.0, desiredX));
             double y = mascotMouthY - lh + 24.0;
 
+            double headGap = settings.NewYearsCap ? 10.0 : 2.0;
+            double aboveY = Top + padY - lh + 16.0 - headGap;
             bool overlapsMascot = x < (mascotRight - 16.0) && (x + lw) > (mascotLeft + 10.0);
             if (overlapsMascot)
             {
-                double headGap = settings.NewYearsCap ? 10.0 : 2.0;
-                double aboveY = Top + padY - lh + 16.0 - headGap;
-                y = aboveY >= (work.Top - 6.0) ? aboveY : (Top + padY + spriteH - 12.0);
+                y = aboveY >= (work.Top - 6.0) ? aboveY : (mascotBottom - 12.0);
             }
-            y = Math.Max(work.Top - 6.0, Math.Min(work.Bottom - lh + 8.0, y));
+
+            // Bottom-right player-bar safe zone (~96px): keep YTM/Spotify repeat/expand buttons unobstructed.
+            bool nearBottomRight = mascotRight >= (work.Right - 220.0) && mascotBottom >= (work.Bottom - 130.0);
+            double bottomLimit = nearBottomRight ? (work.Bottom - 96.0) : work.Bottom;
+            if (nearBottomRight && (y + lh) > bottomLimit)
+            {
+                double safeTop = bottomLimit - lh;
+                y = aboveY >= (work.Top - 6.0) ? Math.Min(aboveY, safeTop) : safeTop;
+            }
+
+            double maxTop = Math.Max(work.Top - 6.0, bottomLimit - lh + (nearBottomRight ? 0.0 : 8.0));
+            y = Math.Max(work.Top - 6.0, Math.Min(maxTop, y));
 
             if (double.IsNaN(lyricWindow.Left) || Math.Abs(lyricWindow.Left - x) > 0.2)
                 lyricWindow.Left = x;
             if (double.IsNaN(lyricWindow.Top) || Math.Abs(lyricWindow.Top - y) > 0.2)
                 lyricWindow.Top = y;
+
+            lastLyricAnchorLeft = Left;
+            lastLyricAnchorTop = Top;
+            lastLyricAnchorPx = curPx;
+            lastLyricAnchorCap = settings.NewYearsCap;
+            lastLyricActualW = curW;
+            lastLyricActualH = curH;
+            lastLyricWorkArea = work;
         }
 
         void ApplyLyricStyle(bool isDrop, string displayText)
@@ -1267,14 +1373,7 @@ namespace AgyPet
                 lyricCard.Padding = new Thickness(14, 6, 14, 8);
                 lyricDropBurstBg.Visibility = Visibility.Visible;
                 lyricDropBurst.Visibility = Visibility.Visible;
-                lyricCard.Effect = new System.Windows.Media.Effects.DropShadowEffect
-                {
-                    BlurRadius = 0,
-                    ShadowDepth = 4.2,
-                    Direction = 315,
-                    Color = Color.FromRgb(0x0D, 0x0F, 0x14),
-                    Opacity = 1.0,
-                };
+                lyricCard.Effect = DropLyricShadow;
             }
             else
             {
@@ -1284,14 +1383,7 @@ namespace AgyPet
                 lyricCard.Padding = new Thickness(12, 6, 12, 7);
                 lyricDropBurstBg.Visibility = Visibility.Collapsed;
                 lyricDropBurst.Visibility = Visibility.Collapsed;
-                lyricCard.Effect = new System.Windows.Media.Effects.DropShadowEffect
-                {
-                    BlurRadius = 0,
-                    ShadowDepth = 3.0,
-                    Direction = 315,
-                    Color = Color.FromRgb(0x0D, 0x0F, 0x14),
-                    Opacity = 0.95,
-                };
+                lyricCard.Effect = NormalLyricShadow;
             }
         }
 
@@ -1312,21 +1404,43 @@ namespace AgyPet
             bool playing;
             string sourceLabel;
             string trackKey;
-            if (!lyricsService.TryGetActiveCue(nowUtc, out cue, out cueIdx, out cueAge, out isDrop, out playing, out sourceLabel, out trackKey))
+            int nextCueIdx;
+            double nextCueGapSec;
+            bool hasActiveCues;
+            if (!lyricsService.TryGetActiveCue(nowUtc, out cue, out cueIdx, out cueAge, out isDrop, out playing, out sourceLabel, out trackKey, out nextCueIdx, out nextCueGapSec, out hasActiveCues))
             {
-                HideLyricsOverlay();
+                bool sameTrack = !string.IsNullOrEmpty(lastLyricTrackKey) && string.Equals(trackKey, lastLyricTrackKey, StringComparison.Ordinal);
+                bool forwardImmediateGap = isLyricOpen && sameTrack && lastLyricCueIndex >= 0 &&
+                                           nextCueIdx == lastLyricCueIndex + 1 && nextCueGapSec <= 2.2;
+                if (!playing || !hasActiveCues || !forwardImmediateGap)
+                {
+                    HideLyricsOverlay();
+                }
+                else
+                {
+                    // Short forward inter-cue gap (<= 2.2s): keep bubble open and avoid hiding/notes flicker.
+                    UpdateLyricWindowPosition(false);
+                }
                 return;
             }
 
             string displayText = cue.GetDisplayText(isDrop);
+            bool wasOpen = isLyricOpen;
             bool dropJustTriggered = isDrop && !lastLyricWasDrop;
-            bool isNewCue = !isLyricOpen || cueIdx != lastLyricCueIndex || trackKey != lastLyricTrackKey || displayText != lastLyricDisplayText;
+            bool isNewCue = !wasOpen || cueIdx != lastLyricCueIndex || trackKey != lastLyricTrackKey || displayText != lastLyricDisplayText;
 
             if (dropJustTriggered)
                 liveDropAnimStartUtc = nowUtc;
+            else if (!isDrop)
+                liveDropAnimStartUtc = DateTime.MinValue;
 
             if (isNewCue)
             {
+                if (!wasOpen || trackKey != lastLyricTrackKey)
+                    lastLyricFreshCueIndex = cueIdx;
+                else
+                    lastLyricFreshCueIndex = -1;
+
                 lastLyricCueIndex = cueIdx;
                 lastLyricTrackKey = trackKey;
                 lastLyricDisplayText = displayText;
@@ -1352,6 +1466,7 @@ namespace AgyPet
 
             double cueDur = Math.Max(0.25, cue.EndSec - cue.StartSec);
             double remaining = Math.Max(0.0, cueDur - cueAge);
+            bool longGapAfterCue = nextCueGapSec > 2.2;
             double scale = 1.0;
             double slideY = 0.0;
             double tilt = 0.0;
@@ -1380,21 +1495,32 @@ namespace AgyPet
                     tilt = (lyricPlacedRight ? -3.0 : 3.0) * (1.0 - ease);
                     opacity = 1.0;
                 }
-                if (cueDur >= 0.45 && remaining < 0.09)
-                    opacity = Math.Min(opacity, remaining / 0.09);
+                if (longGapAfterCue && cueDur >= 0.45 && remaining < 0.12)
+                    opacity = Math.Min(opacity, remaining / 0.12);
             }
             else
             {
+                bool freshOpen = (cueIdx == lastLyricFreshCueIndex);
                 if (cueAge < 0.10)
                 {
                     double p = cueAge / 0.10;
                     double ease = 1.0 - Math.Pow(1.0 - p, 3.0);
-                    scale = 0.85 + 0.15 * ease;
-                    slideY = 4.0 * (1.0 - ease);
-                    opacity = ease;
+                    if (freshOpen)
+                    {
+                        scale = 0.85 + 0.15 * ease;
+                        slideY = 4.0 * (1.0 - ease);
+                        opacity = ease;
+                    }
+                    else
+                    {
+                        // Swap smoothly in place during continuous flow (zero cue-to-cue fade blink).
+                        scale = 0.94 + 0.06 * ease;
+                        slideY = 2.5 * (1.0 - ease);
+                        opacity = 1.0;
+                    }
                 }
-                if (cueDur >= 0.40 && remaining < 0.08)
-                    opacity = Math.Min(opacity, remaining / 0.08);
+                if (longGapAfterCue && cueDur >= 0.40 && remaining < 0.12)
+                    opacity = Math.Min(opacity, remaining / 0.12);
             }
 
             lyricScale.ScaleX = scale;
