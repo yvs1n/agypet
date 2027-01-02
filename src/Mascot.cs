@@ -113,6 +113,7 @@ namespace AgyPet
         int activeSessionCount = 3;
         bool showHeadphones;
         bool isPlayingMusic;
+        bool suppressMusicNotes;
 
         public MascotMood Mood { get; set; }
         public QuotaLimitScope LimitScope { get; set; }
@@ -134,6 +135,11 @@ namespace AgyPet
         {
             get { return isPlayingMusic; }
             set { isPlayingMusic = value; }
+        }
+        public bool SuppressMusicNotes
+        {
+            get { return suppressMusicNotes; }
+            set { suppressMusicNotes = value; }
         }
         public string SkinName { get; private set; }
         public bool IsHurt { get { return hurtTicks > 0; } }
@@ -733,7 +739,7 @@ namespace AgyPet
             if (showHeadphones && isPlayingMusic)
             {
                 DrawHeadphones(compact);
-                if (MascotCore.ShouldShowMusicNotes(mood, dancing))
+                if (!suppressMusicNotes && MascotCore.ShouldShowMusicNotes(mood, dancing))
                     DrawMusicNotes(compact, tSec);
             }
 

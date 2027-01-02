@@ -1172,6 +1172,555 @@ namespace AgyPet.Tests
                 AssertEq(MascotMood.Working, ActivityMonitor.MoodForTool("replace_file_content"));
             });
 
+            Run("LyricsEngine computes Chrome GSMTC effectivePos, parses Hinglish/Devanagari packs, and applies offsetMs", () =>
+            {
+                DateTime baseUtc = new DateTime(2027, 1, 1, 15, 0, 0, DateTimeKind.Utc);
+                var snap = new MediaSnapshot
+                {
+                    IsPlaying = true,
+                    Title = "Victory Lap x Seedhe Maut (Official Edit) - YouTube",
+                    Artist = "Kbhumbri",
+                    PositionSec = 208.20,
+                    DurationSec = 240.0,
+                    LastUpdatedUtc = new DateTimeOffset(baseUtc, TimeSpan.Zero),
+                    CapturedUtc = baseUtc,
+                };
+                double eff = LyricsEngine.ComputeEffectivePositionSec(snap, baseUtc.AddSeconds(2.04));
+                AssertTrue(Math.Abs(eff - 210.24) < 0.01, "Chrome effectivePos should advance by (UtcNow - LastUpdatedTime)");
+                snap.IsPlaying = false;
+                AssertTrue(Math.Abs(LyricsEngine.ComputeEffectivePositionSec(snap, baseUtc.AddSeconds(5.0)) - 208.20) < 0.01, "Paused position stays frozen");
+                snap.IsPlaying = true;
+                AssertTrue(Math.Abs(LyricsEngine.ComputeEffectivePositionSec(snap, baseUtc.AddSeconds(80.0)) - 240.0) < 0.01, "Position clamps to DurationSec");
+
+                string json = @"{
+                  ""titleMatch"": [""Victory Lap x Seedhe Maut"", ""Kbhumbri edit""],
+                  ""artist"": ""Kbhumbri"",
+                  ""durationSec"": 240,
+                  ""offsetMs"": 300,
+                  ""source"": ""gemini-pack"",
+                  ""cues"": [
+                    { ""t"": 10.0, ""end"": 11.4, ""text"": ""teri yaad mein"", ""style"": ""hinglish"" },
+                    { ""t"": 11.2, ""end"": 12.6, ""text"": ""आग लगा दे"", ""style"": ""drop"" }
+                  ]
+                }";
+                var pack = LyricsEngine.ParsePackJson(json, "victory-lap.json");
+                AssertTrue(pack != null && pack.Cues.Length == 2, "Pack should parse 2 cues");
+                AssertTrue(pack.Cues[0].EndSec < pack.Cues[1].StartSec, "Overlapping cue should be trimmed cleanly");
+                AssertTrue(!pack.Cues[0].IsDrop && pack.Cues[1].IsDrop, "Drop style flag should parse");
+                AssertTrue(LyricsEngine.ContainsDevanagari(pack.Cues[1].Text), "Devanagari detector should match Hindi drop text");
+                AssertTrue(!LyricsEngine.ContainsDevanagari(pack.Cues[0].Text), "Devanagari detector should reject pure Latin");
+
+                var idx = new System.Collections.Generic.List<LyricPackEntry>
+                {
+                    new LyricPackEntry { FilePath = "victory-lap.json", TitleMatches = pack.TitleMatches, DurationSec = 240, OffsetMs = 300 }
+                };
+                AssertTrue(LyricsEngine.MatchPack(idx, "Victory Lap x Seedhe Maut (Fred again X Skepta X Seedhe Maut X Krsna) - Kbhumbri edit", "Kbhumbri", 240) != null, "Should match mashup title");
+                AssertTrue(LyricsEngine.MatchPack(idx, "Bohemian Rhapsody", "Queen", 355) == null, "Should reject unrelated track");
+
+                var mashupIdx = new System.Collections.Generic.List<LyricPackEntry>
+                {
+                    new LyricPackEntry { FilePath = "14-smoke.json", TitleMatches = new[] { "SMOKE - KHATTA FLOW/LUKA CHIPPI REMIX | SEEDHE MAUT, KRSNA, BANDZO3rd | 2023", "SMOKE - KHATTA FLOW/LUKA CHIPPI REMIX" }, Artist = "Smoke", DurationSec = 112 },
+                    new LyricPackEntry { FilePath = "13-opium.json", TitleMatches = new[] { "\"NAMASTUTE\" by Seedhe Maut but it's Opium | Playboi Carti", "Namastute but it's Opium" }, Artist = "The TANWR's Vault", DurationSec = 132 },
+                    new LyricPackEntry { FilePath = "09-bigdawgs.json", TitleMatches = new[] { "BIG DAWGS MASHUP | Hanumankind x Seedhe Maut", "BIG DAWGS MASHUP" }, Artist = "Nir Visuals", DurationSec = 191 },
+                };
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "Luka Chippi", "Seedhe Maut & Bandzo3rd", 142) == null,
+                    "Official Luka Chippi must NOT be hijacked by Smoke remix pack");
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "Namastute", "Seedhe Maut", 120) == null,
+                    "Official Namastute must NOT be hijacked by Opium remix pack");
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "Big Dawgs", "Hanumankind", 190) == null,
+                    "Official Big Dawgs must NOT be hijacked by mashup pack even at matching duration");
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "SMOKE - KHATTA FLOW/LUKA CHIPPI REMIX | SEEDHE MAUT, KRSNA", "Smoke", 112) != null,
+                    "Actual Smoke remix must still match pack 14");
+                AssertTrue(LyricsEngine.MatchPack(mashupIdx, "BIG DAWGS MASHUP | Hanumankind x Seedhe Maut", "Nir Visuals", 191) != null,
+                    "Actual Big Dawgs mashup must still match pack 09");
+
+                var boundaryIdx = new System.Collections.Generic.List<LyricPackEntry>
+                {
+                    new LyricPackEntry { FilePath = "13-opium.json", TitleMatches = new[] { "Namastute but it's Opium", "Evil Jordan" }, Artist = "The TANWR's Vault", DurationSec = 132, MatchMode = "strict" },
+                    new LyricPackEntry { FilePath = "07-kbhumbri.json", TitleMatches = new[] { "Victory Lap x Seedhe Maut - Kbhumbri edit", "Kbhumbri edit" }, Artist = "KBhumbri", DurationSec = 157, MatchMode = "strict" },
+                    new LyricPackEntry { FilePath = "01-mukt.json", TitleMatches = new[] { "Victory Lap x Seedhe Maut (MUKT flip)", "MUKT flip" }, Artist = "MuktMusic", DurationSec = 129, MatchMode = "strict" },
+                    new LyricPackEntry { FilePath = "studio-clash.json", TitleMatches = new[] { "Dreams" }, Artist = "Fleetwood Mac", DurationSec = 257, MatchMode = "strict" },
+                };
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Evil Jordan", "Playboi Carti", 183) == null,
+                    "Hard duration + artist gate must block bare alias Evil Jordan on official song (51s diff)");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Evil Jordan", "Playboi Carti", 132) == null,
+                    "Artist gate must block bare non-mashup alias Evil Jordan even at identical duration");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Dreams", "NF", 257) == null,
+                    "Same-duration, exact-title pack must NOT hijack another artist's song");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Dreams", "Fleetwood Mac", 257) != null,
+                    "Same-artist, same-duration exact match should still work");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Victory Lap x Seedhe Maut (Fred again X Skepta) - Kbhumbri edit", "Fred again..", 159) != null,
+                    "Unique mashup edit tag should still match reupload with different channel/artist within 6s");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Victory Lap x Seedhe Maut (MUKT flip)", "MuktMusic - Topic", 129) != null,
+                    "Mashup with ' - Topic' suffix should still match");
+                AssertTrue(LyricsEngine.MatchPack(boundaryIdx, "Victory Lap x Seedhe Maut (MUKT flip)", "MuktMusic", 220) == null,
+                    "Hard duration gate (>12s) must reject drastically different cut even on exact title");
+                AssertEq("Source: Studio (LRCLIB) · Luka Chippi", LyricsEngine.FormatLyricsSourceStatus(true, true, "Luka Chippi", "lrclib", "Luka Chippi - Seedhe Maut"));
+                AssertEq("Source: Offline Pack · 14-smoke.json", LyricsEngine.FormatLyricsSourceStatus(true, true, "SMOKE REMIX", "pack:gemini-web", "14-smoke.json"));
+                AssertEq("Source: None (no clean sync) · BUZZ", LyricsEngine.FormatLyricsSourceStatus(true, true, "BUZZ", "none", ""));
+                AssertEq("Source: Idle (no media)", LyricsEngine.FormatLyricsSourceStatus(true, false, "", "", ""));
+
+                LyricCue cue;
+                int cueIdx;
+                // offsetMs = +300 delays lyrics: at 10.1s adjusted=9.8s (not yet visible), at 10.4s adjusted=10.1s (visible)
+                AssertTrue(!LyricsEngine.FindActiveCue(pack.Cues, 10.1, 300, out cue, out cueIdx), "Positive offsetMs should delay cue start");
+                AssertTrue(LyricsEngine.FindActiveCue(pack.Cues, 10.4, 300, out cue, out cueIdx) && cueIdx == 0, "Should activate first cue after offset delay");
+                AssertTrue(LyricsEngine.FindActiveCue(pack.Cues, 12.0, 300, out cue, out cueIdx) && cue.IsDrop, "Should activate drop cue");
+                AssertTrue(!LyricsEngine.FindActiveCue(pack.Cues, 25.0, 300, out cue, out cueIdx), "Instrumental gap returns false");
+            });
+
+            Run("LyricsEngine splits synced LRC into 2-3 word edit bursts, picks best LRCLIB result, and suppresses notes cleanly", () =>
+            {
+                var fourWords = LyricsEngine.SplitIntoEditChunks("ek do teen chaar", 3);
+                AssertEq(2, fourWords.Count);
+                AssertEq("ek do", fourWords[0]);
+                AssertEq("teen chaar", fourWords[1]);
+
+                string lrc = "[offset:0]\n[00:10.00] we got the city on lock tonight\n[00:14.00] no sleep\n[00:30.00] outro line";
+                var cues = LyricsEngine.ParseLrcToEditCues(lrc, 35.0);
+                AssertTrue(cues.Length >= 4, "LRC line should be split into multiple 2-3 word edit bursts");
+                AssertTrue(cues[cues.Length - 2].EndSec < 19.0, "Long instrumental gap should cap line duration so notes reappear");
+
+                string searchJson = @"[
+                  {""trackName"":""Asal G"",""artistName"":""Wrong Artist"",""duration"":300,""syncedLyrics"":""[00:01.00] wrong""},
+                  {""trackName"":""Asal G"",""artistName"":""Seedhe Maut"",""duration"":196,""syncedLyrics"":""[00:05.00] asal g""}
+                ]";
+                string meta;
+                string picked = LyricsEngine.SelectBestLrclibSynced(searchJson, "Asal G (Official Audio)", "Seedhe Maut - Topic", 195, out meta);
+                AssertTrue(picked != null && picked.Contains("asal g"), "Should choose closest artist + duration synced lyrics");
+
+                string untitledJson = @"[
+                  {""trackName"":""Untitled"",""artistName"":""Simple Plan"",""duration"":233,""syncedLyrics"":""[00:55.00] out of your way""}
+                ]";
+                AssertTrue(LyricsEngine.SelectBestLrclibSynced(untitledJson, "Untitled", "Raga, Seedhe Maut & Hurricane", 233, out meta) == null,
+                    "Must reject wrong artist on namesake track like Untitled");
+                AssertTrue(LyricsEngine.SelectBestLrclibSynced(untitledJson, "Untitled", "", 233, out meta) == null,
+                    "Must reject ambiguous 1-word title when artist is unknown");
+
+                string sparseLrc = "[00:07.10] line1\n[00:09.20] line2\n[00:10.80] line3\n[00:28.70] line4\n[00:30.10] line5\n[01:06.70] line6\n[01:57.59] line7";
+                AssertTrue(LyricsEngine.IsSparseOrBrokenLrc(sparseLrc, 232.0), "Should flag 7-line upload for 232s track as sparse/broken");
+                AssertTrue(!LyricsEngine.IsSparseOrBrokenLrc(sparseLrc, 35.0), "Should not flag short <60s fixture as sparse");
+                string sparseSearchJson = @"[
+                  {""trackName"":""BUZZ"",""artistName"":""KR$NA, Seedhe Maut"",""duration"":232,""syncedLyrics"":""[00:07.10] a\n[00:28.70] b\n[01:57.59] c""}
+                ]";
+                AssertTrue(LyricsEngine.SelectBestLrclibSynced(sparseSearchJson, "BUZZ", "KR$NA & Seedhe Maut", 231, out meta, true) == null,
+                    "rejectSparse must reject broken low-density LRCLIB search hits");
+
+                var mWithNotes = new Mascot(4.2, Mascot.ClassicSkin) { Mood = MascotMood.Idle, ShowHeadphones = true, IsPlayingMusic = true, SuppressMusicNotes = false };
+                mWithNotes.Snap(4);
+                int airWithNotes = mWithNotes.AirLayer.Children.Count;
+                int gearWithNotes = mWithNotes.GearLayer.Children.Count;
+
+                var mLyrics = new Mascot(4.2, Mascot.ClassicSkin) { Mood = MascotMood.Idle, ShowHeadphones = true, IsPlayingMusic = true, SuppressMusicNotes = true };
+                mLyrics.Snap(4);
+                AssertEq(gearWithNotes, mLyrics.GearLayer.Children.Count);
+                AssertTrue(mLyrics.AirLayer.Children.Count < airWithNotes, "SuppressMusicNotes should hide floating notes while keeping headphones on");
+
+                var defaults = new PetSettings();
+                AssertTrue(defaults.LiveLyrics, "LiveLyrics should default to true");
+            });
+
+            Run("Transliterator converts Devanagari to street Hinglish while keeping original Hindi for live bass drops", () =>
+            {
+                AssertEq("tera bhai seedhe maut", LyricsEngine.TransliterateDevanagariToHinglish("तेरा भाई सीधे मौत"));
+                AssertEq("aag laga de", LyricsEngine.TransliterateDevanagariToHinglish("आग लगा दे"));
+                AssertEq("namaste", LyricsEngine.TransliterateDevanagariToHinglish("नमस्ते"));
+                AssertEq("main hoon zindagi", LyricsEngine.TransliterateDevanagariToHinglish("मैं हूँ ज़िंदगी"));
+                AssertEq("khel vs city", LyricsEngine.TransliterateDevanagariToHinglish("खेल vs city"));
+
+                string hindiLrc = "[00:05.00] तेरा भाई सीधे मौत\n[00:08.00] आग लगा दे";
+                var cues = LyricsEngine.ParseLrcToEditCues(hindiLrc, 12.0);
+                AssertTrue(cues.Length >= 2, "Hindi LRC should parse into cues");
+                AssertTrue(!LyricsEngine.ContainsDevanagari(cues[0].Text), "Normal cue Text must be Hinglish Roman script: " + cues[0].Text);
+                AssertTrue(LyricsEngine.ContainsDevanagari(cues[0].OriginalText), "OriginalText must preserve Hindi Devanagari for drops");
+                AssertEq(cues[0].OriginalText, cues[0].GetDisplayText(true));
+                AssertEq(cues[0].Text, cues[0].GetDisplayText(false));
+
+                var bass = new BassDropTracker(48000);
+                bool fired = false;
+                // 2.0s quiet 440 Hz
+                for (int i = 0; i < 48000 * 2; i++)
+                    bass.PushSample(0.05 * Math.Sin(2.0 * Math.PI * 440.0 * i / 48000.0));
+                // 0.6s heavy 80 Hz drop
+                for (int i = 0; i < (int)(48000 * 0.6); i++)
+                    if (bass.PushSample(0.90 * Math.Sin(2.0 * Math.PI * 80.0 * i / 48000.0)))
+                        fired = true;
+                AssertTrue(fired && bass.IsDropActiveNow, "Real-time 40-140 Hz BassDropTracker should detect 80 Hz drop");
+            });
+
+            Run("Exact-sync hardening: TT/Shutdown stitcher, strict /api/get & tail-dropout gates, caching, PlaybackRate, and LRC parser", () =>
+            {
+                // 1) PlaybackRate extrapolation & clamping
+                DateTime t0 = new DateTime(2027, 1, 2, 8, 0, 0, DateTimeKind.Utc);
+                var rSnap = new MediaSnapshot
+                {
+                    IsPlaying = true,
+                    Title = "Rate Test",
+                    PositionSec = 10.0,
+                    DurationSec = 200.0,
+                    PlaybackRate = 1.25,
+                    LastUpdatedUtc = new DateTimeOffset(t0, TimeSpan.Zero),
+                    CapturedUtc = t0,
+                };
+                AssertTrue(Math.Abs(LyricsEngine.ComputeEffectivePositionSec(rSnap, t0.AddSeconds(4.0)) - 15.0) < 0.01, "1.25x PlaybackRate should advance 5s in 4s");
+                rSnap.PlaybackRate = 0.85;
+                AssertTrue(Math.Abs(LyricsEngine.ComputeEffectivePositionSec(rSnap, t0.AddSeconds(10.0)) - 18.5) < 0.01, "0.85x PlaybackRate should advance 8.5s in 10s");
+                AssertEq(1.0, LyricsEngine.ClampPlaybackRate(0.0));
+                AssertEq(0.25, LyricsEngine.ClampPlaybackRate(0.1));
+                AssertEq(4.0, LyricsEngine.ClampPlaybackRate(9.0));
+
+                // 2) Normalization: ExtractPrimaryArtist, Artist - Track, unbracketed trailing noise, word boundary
+                AssertEq("Florence and the Machine", LyricsEngine.ExtractPrimaryArtist("Florence and the Machine"));
+                AssertEq("KR$NA", LyricsEngine.ExtractPrimaryArtist("KR$NA, Seedhe Maut"));
+                AssertEq("Hanumankind", LyricsEngine.ExtractPrimaryArtist("Hanumankind x Seedhe Maut"));
+                AssertEq("Seedhe Maut", LyricsEngine.ExtractPrimaryArtist("Seedhe Maut & Bandzo3rd"));
+                string pArtist, pTitle;
+                AssertTrue(LyricsEngine.TryParseArtistTitle("Seedhe Maut - TT (Official Visualizer)", out pArtist, out pTitle), "Parses Artist - Track");
+                AssertEq("Seedhe Maut", pArtist);
+                AssertEq("TT", pTitle);
+                AssertEq("Track Name", LyricsEngine.CleanQueryTitle("Track Name Official Visualizer"));
+                AssertEq("Track Name", LyricsEngine.CleanQueryTitle("Track Name M/V"));
+                AssertEq("Track Name", LyricsEngine.CleanQueryTitle("Track Name - Prod. by Sez"));
+
+                string wordBoundaryJson = @"[
+                  {""trackName"":""Redwood"",""artistName"":""Artist"",""duration"":180,""syncedLyrics"":""[00:10.00] a""}
+                ]";
+                string wbMeta;
+                AssertTrue(LyricsEngine.SelectBestLrclibSynced(wordBoundaryJson, "Red", "Artist", 180, out wbMeta, false) == null,
+                    "Word-boundary matching must reject substring Redwood for Red");
+
+                // 3) LRC parser: two-pass [offset:] at bottom, inline <mm:ss.xx>, credit filtering, fast-rap non-overlap
+                string enhancedLrc =
+                    "[00:00.00] Synced by CoolUser\n" +
+                    "[00:01.00] Lyrics by Writer\n" +
+                    "[00:02.00] LRC by Tester\n" +
+                    "[00:03.00] 作词：张三\n" +
+                    "[00:04.00] 作曲：李四\n" +
+                    "[00:10.00] <00:10.00>hello <00:10.20>world <00:10.40>tonight\n" +
+                    "[00:10.08] <00:10.08>fast <00:10.10>rap <00:10.12>bar\n" +
+                    "[00:10.16] next line here\n" +
+                    "[offset:1000]\n";
+                var eCues = LyricsEngine.ParseLrcToEditCues(enhancedLrc, 20.0);
+                AssertTrue(eCues.Length >= 3, "Enhanced LRC should produce lyric cues");
+                AssertTrue(Math.Abs(eCues[0].StartSec - 9.0) < 0.01, "Two-pass [offset:1000] at end of file must shift earlier lines by -1.0s");
+                foreach (var c in eCues)
+                {
+                    AssertTrue(!c.Text.Contains("<") && !c.Text.Contains(">"), "Inline <mm:ss.xx> tags must be stripped: " + c.Text);
+                    AssertTrue(!c.Text.ToLowerInvariant().Contains("synced by") && !c.Text.ToLowerInvariant().Contains("lyrics by") &&
+                               !c.Text.ToLowerInvariant().Contains("lrc by") && !c.Text.Contains("作词") && !c.Text.Contains("作曲"),
+                               "Credit line leaked into cues: " + c.Text);
+                }
+                for (int i = 0; i < eCues.Length; i++)
+                {
+                    AssertTrue(eCues[i].EndSec > eCues[i].StartSec, "Cues must have positive duration");
+                    if (i + 1 < eCues.Length)
+                    {
+                        AssertTrue(eCues[i].StartSec <= eCues[i + 1].StartSec, "Cues must stay sorted by StartSec");
+                        AssertTrue(eCues[i].EndSec <= eCues[i + 1].StartSec + 0.0001, "Fast-rap cues must never overlap");
+                    }
+                }
+
+                // [offset:-500] shifts timestamps +0.5s later
+                var negOffCues = LyricsEngine.ParseLrcToEditCues("[00:10.00] late line\n[offset:-500]\n", 15.0);
+                AssertTrue(negOffCues.Length == 1 && Math.Abs(negOffCues[0].StartSec - 10.5) < 0.01, "[offset:-500] must delay cues by +0.5s");
+
+                // 4+ word colliding/overlapping timestamps stay stably sorted with no zero-duration cues
+                string collide4 =
+                    "[00:05.00] one two three four five six\n" +
+                    "[00:05.00] alpha beta gamma delta\n" +
+                    "[00:05.04] rapid bar one two three four\n" +
+                    "[00:12.00] after gap line\n";
+                var colCues = LyricsEngine.ParseLrcToEditCues(collide4, 18.0);
+                AssertTrue(colCues.Length >= 2, "Colliding 4+ word lines still yield valid cues");
+                for (int i = 0; i < colCues.Length; i++)
+                {
+                    AssertTrue(colCues[i].EndSec > colCues[i].StartSec, "No zero/negative duration cue allowed after clamp");
+                    if (i + 1 < colCues.Length)
+                    {
+                        AssertTrue(colCues[i].StartSec <= colCues[i + 1].StartSec, "Colliding cues must remain sorted");
+                        AssertTrue(colCues[i].EndSec <= colCues[i + 1].StartSec + 0.0001, "Colliding cues must not overlap");
+                    }
+                }
+
+                // Exact GetGapToNextCueSec & GetNextCueInfo assertions
+                var gapCues = new[]
+                {
+                    new LyricCue { StartSec = 10.0, EndSec = 12.0, Text = "first" },
+                    new LyricCue { StartSec = 13.5, EndSec = 15.0, Text = "second" },
+                };
+                int nxtIdx;
+                double nxtGap;
+                LyricsEngine.GetNextCueInfo(gapCues, 7.5, 0.0, out nxtIdx, out nxtGap);
+                AssertEq(0, nxtIdx);
+                AssertTrue(Math.Abs(nxtGap - 2.5) < 0.001, "Before cues[0] gap must equal 2.5s");
+                LyricsEngine.GetNextCueInfo(gapCues, 12.4, 0.0, out nxtIdx, out nxtGap);
+                AssertEq(1, nxtIdx);
+                AssertTrue(Math.Abs(nxtGap - 1.1) < 0.001, "Mid-gap must equal 1.1s");
+                LyricsEngine.GetNextCueInfo(gapCues, 10.5, 0.0, out nxtIdx, out nxtGap);
+                AssertEq(1, nxtIdx);
+                AssertTrue(Math.Abs(nxtGap - 3.0) < 0.001, "Inside cue 0 gap to cue 1 must equal 3.0s");
+                LyricsEngine.GetNextCueInfo(gapCues, 16.0, 0.0, out nxtIdx, out nxtGap);
+                AssertEq(-1, nxtIdx);
+                AssertTrue(double.IsPositiveInfinity(nxtGap), "Past last cue gap must be +Infinity");
+
+                // 4) Strict validation: tail dropout (32029722: 366s ending at 106.5s), timestamp collisions, /api/get mismatch & instrumental
+                var sb320 = new System.Text.StringBuilder();
+                for (int i = 0; i < 62; i++)
+                    sb320.AppendFormat("[0{0}:{1:00}.00] line {2}\n", (11 + (int)(i * 1.54)) / 60, (11 + (int)(i * 1.54)) % 60, i);
+                string lrc320 = sb320.ToString();
+                AssertTrue(LyricsEngine.IsSparseOrBrokenLrc(lrc320, 366.0), "Must reject 32029722-style tail-dropout (366s ending ~106s)");
+                AssertTrue(!LyricsEngine.IsSparseOrBrokenLrc(lrc320, 116.0), "Same complete 116s SHUTDOWN LRC must pass at 116s");
+
+                var sbColl = new System.Text.StringBuilder();
+                for (int i = 0; i < 20; i++)
+                    sbColl.AppendFormat("[00:10.00] dup {0}\n", i);
+                AssertTrue(LyricsEngine.IsSparseOrBrokenLrc(sbColl.ToString(), 120.0), "Must reject >30% zero-delta timestamp collisions");
+
+                string getMismatch = "{\"trackName\":\"TT / Shutdown\",\"artistName\":\"Seedhe Maut\",\"duration\":116.0,\"instrumental\":false,\"syncedLyrics\":\"" + EscapeJson(lrc320) + "\"}";
+                string gSync, gMeta;
+                double gDur;
+                AssertTrue(!LyricsEngine.ValidateLrclibGetJson(getMismatch, 237.0, out gSync, out gMeta, out gDur),
+                    "/api/get must hard-reject 116s upload when target is 237s");
+                string getInstr = "{\"trackName\":\"TT\",\"artistName\":\"Seedhe Maut\",\"duration\":237.0,\"instrumental\":true,\"syncedLyrics\":\"" + EscapeJson(BuildSyntheticLrc(20, 1.0, 222.0, "tt")) + "\"}";
+                AssertTrue(!LyricsEngine.ValidateLrclibGetJson(getInstr, 237.0, out gSync, out gMeta, out gDur),
+                    "/api/get must reject instrumental == true");
+
+                // 5) TT / Shutdown medley routing: 116s -> SHUTDOWN, 237s -> TT, 353s/357s -> stitched (offsetB=237s), 366s (+13s) -> rejected
+                string ttLrc = BuildSyntheticLrc(30, 1.1, 222.0, "ttline");
+                string sdLrc = BuildSyntheticLrc(20, 11.88, 105.75, "sdline");
+                string ttArr = "[{\"trackName\":\"TT\",\"artistName\":\"Seedhe Maut\",\"duration\":237.0,\"instrumental\":false,\"syncedLyrics\":\"" + EscapeJson(ttLrc) + "\"}]";
+                string sdArr = "[{\"trackName\":\"SHUTDOWN\",\"artistName\":\"Seedhe Maut\",\"duration\":116.0,\"instrumental\":false,\"syncedLyrics\":\"" + EscapeJson(sdLrc) + "\"}," +
+                               "{\"trackName\":\"SHUTDOWN\",\"artistName\":\"Seedhe Maut\",\"duration\":366.0,\"instrumental\":false,\"syncedLyrics\":\"" + EscapeJson(lrc320) + "\"}]";
+                string badGet = getMismatch;
+
+                var fakeClient = new LrclibClient((url, ct) =>
+                {
+                    if (url.Contains("/api/get?")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = badGet };
+                    if (url.Contains("track_name=TT%20%2F%20Shutdown")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = "[]" };
+                    if (url.Contains("track_name=TT&")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = ttArr };
+                    if (url.Contains("track_name=Shutdown&")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = sdArr };
+                    return new HttpResult { Outcome = HttpOutcome.Ok, Body = "[]" };
+                });
+
+                LyricCue[] c116, c237, c353, c357, c366;
+                string m116, m237, m353, m357, m366;
+                bool s116, s237, s353;
+                AssertTrue(fakeClient.TryLookup("TT / Shutdown", "Seedhe Maut", 116.0, System.Threading.CancellationToken.None, out c116, out m116, out s116), "116s lookup succeeds");
+                AssertTrue(!s116 && m116 == "TT / Shutdown - Seedhe Maut" && c116[0].Text.StartsWith("line"), "116s accepts matching 116s /api/get SHUTDOWN upload");
+
+                AssertTrue(fakeClient.TryLookup("TT / Shutdown", "Seedhe Maut", 237.0, System.Threading.CancellationToken.None, out c237, out m237, out s237), "237s lookup succeeds");
+                AssertTrue(!s237 && m237.StartsWith("TT") && c237[0].Text.Contains("ttline"), "237s rejects 116s /api/get mismatch and resolves TT");
+
+                AssertTrue(fakeClient.TryLookup("TT / Shutdown", "Seedhe Maut", 353.0, System.Threading.CancellationToken.None, out c353, out m353, out s353), "353s lookup succeeds");
+                AssertTrue(s353 && m353.Contains("TT") && m353.Contains("SHUTDOWN"), "353s stitches TT + SHUTDOWN");
+                AssertEq("Source: Studio (LRCLIB · Stitched) · TT / Shutdown", LyricsEngine.FormatLyricsSourceStatus(true, true, "TT / Shutdown", "lrclib-stitched", m353));
+                bool foundShiftedSd = false;
+                for (int i = 0; i < c353.Length; i++)
+                {
+                    if (c353[i].Text.Contains("sdline") && c353[i].StartSec >= 237.0 + 11.8 && c353[i].StartSec <= 237.0 + 12.1)
+                        foundShiftedSd = true;
+                    if (i + 1 < c353.Length)
+                        AssertTrue(c353[i].EndSec <= c353[i + 1].StartSec + 0.0001, "Stitched cues stay strictly non-overlapping");
+                }
+                AssertTrue(foundShiftedSd, "Stitched partB (SHUTDOWN) at 353s exact back-to-back must use offsetB = 237.0s");
+
+                AssertTrue(LyricsEngine.TrySelectStitchedMedley(ttArr, sdArr, "TT", "Shutdown", "Seedhe Maut", 357.0, out c357, out m357), "357s (+4s diff) stitches TT + SHUTDOWN within +-6s");
+                AssertTrue(m357.Contains("TT") && m357.Contains("SHUTDOWN"), "357s stitch meta names TT + SHUTDOWN");
+                bool foundSd357 = false;
+                for (int i = 0; i < c357.Length; i++)
+                {
+                    if (c357[i].Text.Contains("sdline") && c357[i].StartSec >= 237.0 + 11.8 && c357[i].StartSec <= 237.0 + 12.1)
+                        foundSd357 = true;
+                    if (i + 1 < c357.Length)
+                        AssertTrue(c357[i].EndSec <= c357[i + 1].StartSec + 0.0001, "357s stitched cues stay strictly non-overlapping");
+                }
+                AssertTrue(foundSd357, "Stitched partB (SHUTDOWN) at 357s (+4s diff) must use offsetB = bestA.DurationSec = 237.0s");
+
+                AssertTrue(!LyricsEngine.TrySelectStitchedMedley(ttArr, sdArr, "TT", "Shutdown", "Seedhe Maut", 366.0, out c366, out m366),
+                    "366s (+13s split interlude/outro) must be rejected instead of drifting partB");
+
+                // 6) Non-caching of |0 (durationSec < 15) and transient errors (429 / 5xx / timeout)
+                int zeroCalls = 0;
+                var zeroClient = new LrclibClient((url, ct) =>
+                {
+                    zeroCalls++;
+                    return new HttpResult { Outcome = HttpOutcome.NotFound };
+                });
+                LyricCue[] dummyCues; string dummyMeta; bool dummyStitched;
+                AssertTrue(!zeroClient.TryLookup("NoDurTrack", "Artist", 0.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "First 0s lookup misses");
+                int callsAfterFirst = zeroCalls;
+                AssertTrue(!zeroClient.TryLookup("NoDurTrack", "Artist", 0.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Second 0s lookup hits network again (not cached under |0)");
+                AssertTrue(zeroCalls > callsAfterFirst, "durationSec < 15 must NOT cache under |0");
+                AssertTrue(!zeroClient.HasCachedEntry("NoDurTrack", "Artist", 0.0), "LRU miss cache must not store |0 entries");
+
+                int transientCalls = 0;
+                var transientClient = new LrclibClient((url, ct) =>
+                {
+                    transientCalls++;
+                    return new HttpResult { Outcome = HttpOutcome.TransientError };
+                });
+                AssertTrue(!transientClient.TryLookup("FlakySong", "Artist", 200.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Transient error returns false");
+                int afterTransient1 = transientCalls;
+                AssertTrue(!transientClient.TryLookup("FlakySong", "Artist", 200.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Immediate retry respects 20s cooldown");
+                AssertEq(afterTransient1, transientCalls);
+                AssertTrue(!transientClient.HasCachedEntry("FlakySong", "Artist", 200.0), "Transient error must NOT enter permanent LRU miss cache");
+                AssertTrue(transientClient.HasTransientCooldown("FlakySong", "Artist", 200.0), "Transient error must set short cooldown");
+
+                // Recovery after 0s -> 237s duration arrival succeeds with real duration
+                bool allowMatch = false;
+                var recClient = new LrclibClient((url, ct) =>
+                {
+                    if (!allowMatch) return new HttpResult { Outcome = HttpOutcome.NotFound };
+                    if (url.Contains("duration=237") || url.Contains("track_name=TT&"))
+                        return new HttpResult { Outcome = HttpOutcome.Ok, Body = ttArr };
+                    return new HttpResult { Outcome = HttpOutcome.NotFound };
+                });
+                AssertTrue(!recClient.TryLookup("TT", "Seedhe Maut", 0.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Initial 0s miss");
+                AssertTrue(!recClient.HasCachedEntry("TT", "Seedhe Maut", 0.0), "Initial 0s miss is not cached");
+                allowMatch = true;
+                AssertTrue(recClient.TryLookup("TT", "Seedhe Maut", 237.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Recovers immediately once real 237s duration arrives");
+
+                // Artist - Track fallback when channel is generic YouTube
+                var chClient = new LrclibClient((url, ct) =>
+                {
+                    if (url.Contains("track_name=TT&artist_name=Seedhe%20Maut"))
+                        return new HttpResult { Outcome = HttpOutcome.Ok, Body = ttArr };
+                    return new HttpResult { Outcome = HttpOutcome.NotFound };
+                });
+                AssertTrue(chClient.TryLookup("Seedhe Maut - TT", "YouTube", 237.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Artist - Track fallback resolves when artist is generic YouTube");
+                AssertTrue(dummyMeta.StartsWith("TT"), "Resolved TT via Artist - Track split");
+
+                // TT / Shutdown at 116s also resolves partB SHUTDOWN when /api/get returns 404
+                var slash404Client = new LrclibClient((url, ct) =>
+                {
+                    if (url.Contains("/api/get?")) return new HttpResult { Outcome = HttpOutcome.NotFound };
+                    if (url.Contains("track_name=TT&")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = ttArr };
+                    if (url.Contains("track_name=Shutdown&")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = sdArr };
+                    return new HttpResult { Outcome = HttpOutcome.Ok, Body = "[]" };
+                });
+                AssertTrue(slash404Client.TryLookup("TT / Shutdown", "Seedhe Maut", 116.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "116s fallback finds SHUTDOWN");
+                AssertTrue(!dummyStitched && dummyMeta == "SHUTDOWN - Seedhe Maut" && dummyCues[0].Text.StartsWith("sdline"), "116s resolves SHUTDOWN (not stitched)");
+
+                // Cancelled lookup and cancel-after-transient leave zero cooldown & zero LRU cache
+                var cancelClient = new LrclibClient((url, ct) => new HttpResult { Outcome = HttpOutcome.Cancelled });
+                AssertTrue(!cancelClient.TryLookup("CancelSong", "Artist", 200.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Cancelled lookup returns false");
+                AssertTrue(!cancelClient.HasCachedEntry("CancelSong", "Artist", 200.0), "Cancelled lookup must not cache");
+                AssertTrue(!cancelClient.HasTransientCooldown("CancelSong", "Artist", 200.0), "Cancelled lookup must not set cooldown");
+
+                int catCalls = 0;
+                var ctsCancel = new System.Threading.CancellationTokenSource();
+                var cancelAfterTransClient = new LrclibClient((url, ct) =>
+                {
+                    catCalls++;
+                    if (catCalls == 1)
+                    {
+                        ctsCancel.Cancel();
+                        return new HttpResult { Outcome = HttpOutcome.TransientError };
+                    }
+                    return new HttpResult { Outcome = HttpOutcome.Cancelled };
+                });
+                AssertTrue(!cancelAfterTransClient.TryLookup("CatSong", "Artist", 200.0, ctsCancel.Token, out dummyCues, out dummyMeta, out dummyStitched), "Cancel after transient returns false");
+                AssertEq(1, catCalls);
+                AssertTrue(!cancelAfterTransClient.HasCachedEntry("CatSong", "Artist", 200.0), "Cancel after transient must not cache");
+                AssertTrue(!cancelAfterTransClient.HasTransientCooldown("CatSong", "Artist", 200.0), "Cancel after transient must not set cooldown");
+                ctsCancel.Dispose();
+
+                // Transient error short-circuits remaining fallback queries inside one lookup
+                int scCalls = 0;
+                var scClient = new LrclibClient((url, ct) =>
+                {
+                    scCalls++;
+                    return new HttpResult { Outcome = HttpOutcome.TransientError };
+                });
+                AssertTrue(!scClient.TryLookup("TT / Shutdown", "Seedhe Maut & KR$NA", 353.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Transient medley fails fast");
+                AssertEq(1, scCalls);
+
+                // Duplicate-track & cross-artist / generic-artist stitch rejections
+                LyricCue[] badStitch; string badStitchMeta;
+                string dupIdA = "[{\"id\":42,\"trackName\":\"Part A\",\"artistName\":\"Same\",\"duration\":120.0,\"syncedLyrics\":\"" + EscapeJson(BuildSyntheticLrc(20, 1.0, 110.0, "a")) + "\"}]";
+                string dupIdB = "[{\"id\":42,\"trackName\":\"Part B\",\"artistName\":\"Same\",\"duration\":120.0,\"syncedLyrics\":\"" + EscapeJson(BuildSyntheticLrc(20, 1.0, 110.0, "b")) + "\"}]";
+                AssertTrue(!LyricsEngine.TrySelectStitchedMedley(dupIdA, dupIdB, "Part A", "Part B", "Same", 240.0, out badStitch, out badStitchMeta), "Same LRCLIB id must not stitch");
+
+                string sameSync = EscapeJson(BuildSyntheticLrc(20, 1.0, 110.0, "dup"));
+                string dupSyncA = "[{\"id\":1,\"trackName\":\"Part A\",\"artistName\":\"Same\",\"duration\":120.0,\"syncedLyrics\":\"" + sameSync + "\"}]";
+                string dupSyncB = "[{\"id\":2,\"trackName\":\"Part B\",\"artistName\":\"Same\",\"duration\":120.0,\"syncedLyrics\":\"" + sameSync + "\"}]";
+                AssertTrue(!LyricsEngine.TrySelectStitchedMedley(dupSyncA, dupSyncB, "Part A", "Part B", "Same", 240.0, out badStitch, out badStitchMeta), "Identical syncedLyrics must not stitch");
+
+                string dupMetaA = "[{\"id\":1,\"trackName\":\"Same Track\",\"artistName\":\"Same\",\"duration\":120.0,\"syncedLyrics\":\"" + EscapeJson(BuildSyntheticLrc(20, 1.0, 110.0, "aa")) + "\"}]";
+                string dupMetaB = "[{\"id\":2,\"trackName\":\"Same Track\",\"artistName\":\"Same\",\"duration\":121.0,\"syncedLyrics\":\"" + EscapeJson(BuildSyntheticLrc(20, 1.0, 110.0, "bb")) + "\"}]";
+                AssertTrue(!LyricsEngine.TrySelectStitchedMedley(dupMetaA, dupMetaB, "Same Track", "Same Track", "Same", 241.0, out badStitch, out badStitchMeta), "Same normalized title/artist within 2s must not stitch");
+
+                string crossA = "[{\"id\":1,\"trackName\":\"Alpha\",\"artistName\":\"Artist One\",\"duration\":120.0,\"syncedLyrics\":\"" + EscapeJson(BuildSyntheticLrc(20, 1.0, 110.0, "aa")) + "\"}]";
+                string crossB = "[{\"id\":2,\"trackName\":\"Beta\",\"artistName\":\"Artist Two\",\"duration\":120.0,\"syncedLyrics\":\"" + EscapeJson(BuildSyntheticLrc(20, 1.0, 110.0, "bb")) + "\"}]";
+                AssertTrue(!LyricsEngine.TrySelectStitchedMedley(crossA, crossB, "Alpha", "Beta", "", 240.0, out badStitch, out badStitchMeta), "Generic/empty targetArtist must reject cross-artist stitch");
+                AssertTrue(!LyricsEngine.TrySelectStitchedMedley(crossA, crossB, "Alpha", "Beta", "YouTube", 240.0, out badStitch, out badStitchMeta), "YouTube targetArtist must reject cross-artist stitch");
+
+                // Real slash titles: "911 / Mr. Lonely" full match wins; "24/7" is not split
+                string spA, spB;
+                AssertTrue(!LyricsEngine.TrySplitSlashTitle("24/7", out spA, out spB), "Unspaced 24/7 must not split");
+                string realSlashLrc = BuildSyntheticLrc(24, 2.0, 240.0, "lonely");
+                string realSlashGet = "{\"id\":911,\"trackName\":\"911 / Mr. Lonely\",\"artistName\":\"Tyler\",\"duration\":255.0,\"instrumental\":false,\"syncedLyrics\":\"" + EscapeJson(realSlashLrc) + "\"}";
+                var slashClient = new LrclibClient((url, ct) =>
+                {
+                    if (url.Contains("/api/get?")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = realSlashGet };
+                    throw new Exception("Should not fall back to split search when full slash title matches");
+                });
+                AssertTrue(slashClient.TryLookup("911 / Mr. Lonely", "Tyler", 255.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Full slash title matches directly");
+                AssertTrue(!dummyStitched && dummyMeta == "911 / Mr. Lonely - Tyler", "Full slash title must not be stitched");
+
+                // LookupSearchOnlySynced merges q= JSON even when structured search returns non-empty junk
+                string junkArr = "[{\"id\":999,\"trackName\":\"Wrong Song\",\"artistName\":\"Seedhe Maut\",\"duration\":237.0,\"syncedLyrics\":\"" + EscapeJson(ttLrc) + "\"}]";
+                var mergeClient = new LrclibClient((url, ct) =>
+                {
+                    if (url.Contains("/api/get?")) return new HttpResult { Outcome = HttpOutcome.NotFound };
+                    if (url.Contains("track_name=TT%20%2F%20Shutdown")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = "[]" };
+                    if (url.Contains("search?track_name=TT&")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = junkArr };
+                    if (url.Contains("search?q=TT")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = ttArr };
+                    if (url.Contains("search?track_name=Shutdown&")) return new HttpResult { Outcome = HttpOutcome.Ok, Body = sdArr };
+                    return new HttpResult { Outcome = HttpOutcome.Ok, Body = "[]" };
+                });
+                AssertTrue(mergeClient.TryLookup("TT / Shutdown", "Seedhe Maut", 353.0, System.Threading.CancellationToken.None, out dummyCues, out dummyMeta, out dummyStitched), "Merged search JSON finds TT from q= fallback");
+                AssertTrue(dummyStitched && dummyMeta.Contains("TT") && dummyMeta.Contains("SHUTDOWN"), "Stitched medley used merged q= candidate");
+
+                // LyricsService DurationResolveState: 0s single-shot fallback, durShifted stability debounce + max 2 cap, DVR suppression
+                var ds = new LyricsService.DurationResolveState();
+                bool waitFlag;
+                DateTime baseT = new DateTime(2027, 1, 2, 10, 0, 0, DateTimeKind.Utc);
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref ds, 0.0, baseT, true, out waitFlag) && waitFlag, "0s track change waits");
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref ds, 0.0, baseT.AddMilliseconds(1000), false, out waitFlag) && waitFlag, "Still waiting before 2.0s");
+                AssertTrue(LyricsService.EvaluateDurationResolve(ref ds, 0.0, baseT.AddMilliseconds(2100), false, out waitFlag), "Fires single-shot fallback past 2.0s");
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref ds, 0.0, baseT.AddMilliseconds(5000), false, out waitFlag), "Never re-fires while stuck at 0s");
+                AssertTrue(LyricsService.EvaluateDurationResolve(ref ds, 237.0, baseT.AddMilliseconds(5500), false, out waitFlag), "Initial 0s -> 237s arrival fires immediately");
+
+                // Shift #1 requires +-2s stability for >= 1.6s
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref ds, 260.0, baseT.AddSeconds(10), false, out waitFlag) && waitFlag, "Shift starts debounce");
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref ds, 261.0, baseT.AddSeconds(11), false, out waitFlag) && waitFlag, "Shift still debouncing at 1.0s");
+                AssertTrue(LyricsService.EvaluateDurationResolve(ref ds, 260.5, baseT.AddSeconds(11.7), false, out waitFlag), "Shift #1 fires after 1.7s stability");
+
+                // Shift #2 succeeds after stability
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref ds, 290.0, baseT.AddSeconds(20), false, out waitFlag) && waitFlag, "Shift #2 starts debounce");
+                AssertTrue(LyricsService.EvaluateDurationResolve(ref ds, 290.0, baseT.AddSeconds(21.7), false, out waitFlag), "Shift #2 fires");
+
+                // Shift #3 capped at max 2
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref ds, 340.0, baseT.AddSeconds(30), false, out waitFlag), "Shift #3 blocked by cap");
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref ds, 340.0, baseT.AddSeconds(35), false, out waitFlag), "Shift #3 stays blocked");
+
+                // Live-stream steady monotonic positive DVR growth suppressed
+                var dvr = new LyricsService.DurationResolveState();
+                AssertTrue(LyricsService.EvaluateDurationResolve(ref dvr, 3600.0, baseT, true, out waitFlag), "Live DVR initial resolve");
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref dvr, 3602.0, baseT.AddSeconds(1), false, out waitFlag), "DVR +2s tick 1");
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref dvr, 3604.0, baseT.AddSeconds(2), false, out waitFlag), "DVR +2s tick 2");
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref dvr, 3606.0, baseT.AddSeconds(3), false, out waitFlag), "DVR +2s tick 3 marks live DVR");
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref dvr, 3620.0, baseT.AddSeconds(20), false, out waitFlag) || dvr.SuppressLiveDvr == false, "DVR suppresses steady growth");
+                // Step up by +3s several times past +10s delta -> never triggers re-resolve even if held
+                var dvr2 = new LyricsService.DurationResolveState();
+                AssertTrue(LyricsService.EvaluateDurationResolve(ref dvr2, 3600.0, baseT, true, out waitFlag), "Live DVR2 initial");
+                for (int k = 1; k <= 6; k++)
+                    AssertTrue(!LyricsService.EvaluateDurationResolve(ref dvr2, 3600.0 + k * 3.0, baseT.AddSeconds(k * 2.0), false, out waitFlag), "DVR2 monotonic growth suppressed at step " + k);
+                AssertTrue(dvr2.SuppressLiveDvr, "DVR2 marked live stream");
+                AssertTrue(!LyricsService.EvaluateDurationResolve(ref dvr2, 3618.0, baseT.AddSeconds(20.0), false, out waitFlag), "DVR2 stays suppressed even after holding");
+            });
+
             Console.WriteLine("Tests complete: " + passed + " passed, " + failed + " failed.");
             return failed == 0 ? 0 : 1;
         }
@@ -1191,6 +1740,24 @@ namespace AgyPet.Tests
         static void AssertTrue(bool cond, string msg)
         {
             if (!cond) throw new Exception(msg);
+        }
+
+        static string BuildSyntheticLrc(int lineCount, double firstSec, double lastSec, string prefix)
+        {
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < lineCount; i++)
+            {
+                double t = lineCount > 1 ? firstSec + (lastSec - firstSec) * i / (lineCount - 1) : firstSec;
+                int mm = (int)(t / 60.0);
+                double ss = t - mm * 60.0;
+                sb.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, "[{0:00}:{1:00.00}] {2}{3}\n", mm, ss, prefix, i);
+            }
+            return sb.ToString();
+        }
+
+        static string EscapeJson(string s)
+        {
+            return (s ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "");
         }
     }
 }

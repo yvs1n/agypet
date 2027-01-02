@@ -25,6 +25,27 @@ $refs = @(
     "$fw\System.Web.Extensions.dll"
 ) | ForEach-Object { "/r:$_" }
 
+$defines = @()
+$winMdCandidates = @()
+$unionRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\UnionMetadata'
+if (Test-Path $unionRoot) {
+    $verDirs = Get-ChildItem $unionRoot -Directory | Where-Object { $_.Name -match '^\d+\.' } | Sort-Object { [version]$_.Name } -Descending
+    foreach ($vd in $verDirs) {
+        $cand = Join-Path $vd.FullName 'Windows.winmd'
+        if (Test-Path $cand) { $winMdCandidates += $cand; break }
+    }
+    $facadeCand = Join-Path $unionRoot 'Facade\Windows.winmd'
+    if (Test-Path $facadeCand) { $winMdCandidates += $facadeCand }
+}
+$winRtDll = "$fw\System.Runtime.WindowsRuntime.dll"
+if ($winMdCandidates.Count -gt 0 -and (Test-Path $winRtDll)) {
+    $refs += "/r:$winRtDll"
+    $refs += "/r:$fw\System.Runtime.dll"
+    $refs += "/r:$fw\System.Threading.Tasks.dll"
+    $refs += "/r:$($winMdCandidates[0])"
+    $defines += "/define:HAS_WINRT_GSMTC"
+}
+
 $sources = @(Get-ChildItem (Join-Path $PSScriptRoot 'src') -Filter *.cs -Recurse | ForEach-Object FullName)
 $gzFontDir = Join-Path $out 'fonts-gz'
 New-Item -ItemType Directory -Force $gzFontDir | Out-Null
@@ -47,7 +68,7 @@ $fontRes = @(
 
 if ($Test) {
     $tests = @(Get-ChildItem (Join-Path $PSScriptRoot 'tests') -Filter *.cs | ForEach-Object FullName)
-    & "$fw\csc.exe" /nologo /codepage:65001 /target:exe /main:AgyPet.Tests.AgyPetTests "/out:$out\AgyPet.Tests.exe" @refs @fontRes @sources @tests
+    & "$fw\csc.exe" /nologo /codepage:65001 /target:exe /main:AgyPet.Tests.AgyPetTests "/out:$out\AgyPet.Tests.exe" @defines @refs @fontRes @sources @tests
     if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
     & "$out\AgyPet.Tests.exe"
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed' }
@@ -57,7 +78,7 @@ if ($Test) {
 if ($Showcase) {
     $docs = Join-Path $PSScriptRoot 'docs'
     New-Item -ItemType Directory -Force $docs | Out-Null
-    & "$fw\csc.exe" /nologo /codepage:65001 /target:exe /main:AgyPet.Tools.Showcase "/out:$out\AgyPet.Showcase.exe" @refs @fontRes @sources (Join-Path $PSScriptRoot 'tools\Showcase.cs')
+    & "$fw\csc.exe" /nologo /codepage:65001 /target:exe /main:AgyPet.Tools.Showcase "/out:$out\AgyPet.Showcase.exe" @defines @refs @fontRes @sources (Join-Path $PSScriptRoot 'tools\Showcase.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Showcase build failed' }
     & "$out\AgyPet.Showcase.exe" $docs
     if ($LASTEXITCODE -ne 0) { throw 'Showcase render failed' }
@@ -124,6 +145,6 @@ foreach ($p in $pngs) {
 foreach ($p in $pngs) { $w.Write([byte[]]$p[1]) }
 $w.Close()
 
-& "$fw\csc.exe" /nologo /codepage:65001 /target:winexe /optimize "/win32icon:$icon" "/out:$out\AgyPet.exe" @refs @fontRes @sources
+& "$fw\csc.exe" /nologo /codepage:65001 /target:winexe /optimize "/win32icon:$icon" "/out:$out\AgyPet.exe" @defines @refs @fontRes @sources
 if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
 Write-Host "Built $out\AgyPet.exe"
